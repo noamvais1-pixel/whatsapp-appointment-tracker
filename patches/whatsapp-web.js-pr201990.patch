@@ -1,0 +1,194 @@
+--- a/src/util/Injected/AuthStore/AuthStore.js
++++ b/src/util/Injected/AuthStore/AuthStore.js
+@@ -1,8 +1,60 @@
+ 'use strict';
+ 
+ exports.ExposeAuthStore = () => {
++    // WhatsApp Web 2.3000.1056+ (Nov 2026) opens on a /login page where 'WAWebSocketModel' is not loaded:
++    // window.require returns null. The same socket is reachable through WAWebBackendEventBus. This gives the
++    // rest of the library the old Socket shape either way (see upstream PR #201990).
++    window.__wwjsSocket = () => {
++        const old = window.require('WAWebSocketModel');
++        if (old && old.Socket) return old.Socket;
++        const B = window.require('WAWebBackendEventBus').BackendEventBus;
++        if (window.__wwjsSocketShim && window.__wwjsSocketShim._bus === B)
++            return window.__wwjsSocketShim;
++        const wrapped = new Map();
++        const shim = {
++            _bus: B,
++            _isShim: true,
++            get state() {
++                return B.socketState;
++            },
++            get hasSynced() {
++                return !!B.isMainStreamReadyMd;
++            },
++            on(ev, fn) {
++                let name = ev;
++                let w = fn;
++                if (ev === 'change:state') {
++                    name = 'set_socket_state';
++                    w = (state) => fn(shim, state);
++                } else if (ev === 'change:hasSynced') {
++                    name = 'open_socket_stream';
++                    w = () => fn(shim, true);
++                }
++                wrapped.set(fn, [name, w]);
++                B.on(name, w);
++            },
++            off(ev, fn) {
++                const e = wrapped.get(fn);
++                if (e) {
++                    B.off(e[0], e[1]);
++                    wrapped.delete(fn);
++                }
++            },
++            logout() {
++                return B.triggerLogout();
++            },
++            reconnect() {
++                return B.triggerReconnectSocket();
++            },
++            takeover() {
++                return B.triggerReconnectSocket();
++            },
++        };
++        window.__wwjsSocketShim = shim;
++        return shim;
++    };
+     window.AuthStore = {};
+-    window.AuthStore.AppState = window.require('WAWebSocketModel').Socket;
++    window.AuthStore.AppState = window.__wwjsSocket();
+     window.AuthStore.Cmd = window.require('WAWebCmd').Cmd;
+     window.AuthStore.Conn = window.require('WAWebConnModel').Conn;
+     window.AuthStore.OfflineMessageHandler = window.require(
+--- a/src/Client.js
++++ b/src/Client.js
+@@ -144,38 +144,14 @@
+         await this.pupPage.evaluate(ExposeAuthStore);
+ 
+         const needAuthentication = await this.pupPage.evaluate(async () => {
+-            let state = window.require('WAWebSocketModel').Socket.state;
+-
+-            if (
+-                state === 'OPENING' ||
+-                state === 'UNLAUNCHED' ||
+-                state === 'PAIRING'
+-            ) {
+-                // wait till state changes
+-                await new Promise((r) => {
+-                    window
+-                        .require('WAWebSocketModel')
+-                        .Socket.on(
+-                            'change:state',
+-                            function waitTillInit(_AppState, state) {
+-                                if (
+-                                    state !== 'OPENING' &&
+-                                    state !== 'UNLAUNCHED' &&
+-                                    state !== 'PAIRING'
+-                                ) {
+-                                    window
+-                                        .require('WAWebSocketModel')
+-                                        .Socket.off(
+-                                            'change:state',
+-                                            waitTillInit,
+-                                        );
+-                                    r();
+-                                }
+-                            },
+-                        );
+-                });
++            // poll: works for the old Socket model and for the /login event bus alike
++            const settled = (st) =>
++                !!st && st !== 'OPENING' && st !== 'UNLAUNCHED' && st !== 'PAIRING';
++            let state = window.__wwjsSocket().state;
++            for (let i = 0; i < 600 && !settled(state); i++) {
++                await new Promise((r) => setTimeout(r, 200));
++                state = window.__wwjsSocket().state;
+             }
+-            state = window.require('WAWebSocketModel').Socket.state;
+             return state == 'UNPAIRED' || state == 'UNPAIRED_IDLE';
+         });
+ 
+@@ -398,16 +374,15 @@
+             },
+         );
+         await this.pupPage.evaluate(() => {
+-            window
+-                .require('WAWebSocketModel')
+-                .Socket.on('change:state', (_AppState, state) => {
+-                    window.onAuthAppStateChangedEvent(state);
+-                });
+-            window
+-                .require('WAWebSocketModel')
+-                .Socket.on('change:hasSynced', () => {
+-                    window.onAppStateHasSyncedEvent();
+-                });
++            const Socket = window.__wwjsSocket();
++            Socket.on('change:state', (_AppState, state) => {
++                window.onAuthAppStateChangedEvent(state);
++            });
++            Socket.on('change:hasSynced', () => {
++                window.onAppStateHasSyncedEvent();
++            });
++            // on the /login event bus the stream may already be open: nothing would fire again
++            if (Socket._isShim && Socket.hasSynced) window.onAppStateHasSyncedEvent();
+             const Cmd = window.require('WAWebCmd').Cmd;
+             Cmd.on('offline_progress_update_from_bridge', () => {
+                 window.onOfflineProgressUpdateEvent(
+@@ -546,7 +521,7 @@
+                 }
+                 window.codeInterval = setInterval(async () => {
+                     const state =
+-                        window.require('WAWebSocketModel').Socket.state;
++                        window.__wwjsSocket().state;
+                     if (state != 'UNPAIRED' && state != 'UNPAIRED_IDLE') {
+                         clearInterval(window.codeInterval);
+                         return;
+@@ -834,9 +809,7 @@
+                     if (state === WAState.CONFLICT) {
+                         setTimeout(() => {
+                             this.pupPage.evaluate(() =>
+-                                window
+-                                    .require('WAWebSocketModel')
+-                                    .Socket.takeover(),
++                                window.__wwjsSocket().takeover(),
+                             );
+                         }, this.options.takeoverTimeoutMs);
+                     }
+@@ -1022,7 +995,7 @@
+ 
+         await this.pupPage.evaluate(() => {
+             const { Msg, Chat } = window.require('WAWebCollections');
+-            const AppState = window.require('WAWebSocketModel').Socket;
++            const AppState = window.__wwjsSocket();
+ 
+             // Enable placeholder message resend (recovery for ciphertext messages)
+             const gatingUtils = window.require('WAWebSyncGatingUtils');
+@@ -1288,7 +1261,7 @@
+      */
+     async logout() {
+         await this.pupPage.evaluate(() => {
+-            return window.require('WAWebSocketModel').Socket.logout();
++            return window.__wwjsSocket().logout();
+         });
+         await this.pupBrowser.close();
+ 
+@@ -1974,7 +1947,7 @@
+      */
+     async getState() {
+         return await this.pupPage.evaluate(() => {
+-            return window.require('WAWebSocketModel').Socket.state ?? null;
++            return window.__wwjsSocket?.()?.state ?? null;
+         });
+     }
+ 
+@@ -2202,7 +2175,7 @@
+      */
+     async resetState() {
+         await this.pupPage.evaluate(() => {
+-            window.require('WAWebSocketModel').Socket.reconnect();
++            window.__wwjsSocket().reconnect();
+         });
+     }
+ 
