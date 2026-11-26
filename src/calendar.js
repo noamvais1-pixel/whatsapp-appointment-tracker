@@ -129,7 +129,7 @@ export async function syncCalendar() {
 
     // 1) open meetings/calls with a date -> create or update
     for (const it of items) {
-      if (it.status !== "open" || it.type === "follow_up" || !it.when_iso) continue;
+      if (it.status !== "open" || it.type === "follow_up" || !it.when_iso || store.isTentative(it)) continue;
       const p = planned(it);
       const sig = JSON.stringify([p.title, it.when_iso, p.allDay, p.durationMin, p.description, p.location]);
       const row = q.get.get(it.id);
@@ -140,11 +140,11 @@ export async function syncCalendar() {
       console.log(`  📅 ${row ? "updated" : "added"} in calendar: ${p.title} (${it.when_iso})`);
       touched++;
     }
-    // 2) events whose item was cancelled, lost its date, or became a follow-up -> remove.
+    // 2) events whose item was cancelled, lost its date, became a follow-up or is still unconfirmed -> remove.
     //    Items marked done keep their event (the meeting happened).
     for (const row of q.all.all()) {
       const it = byId.get(row.item_id);
-      const keep = it && (it.status === "open" || it.status === "done") && it.type !== "follow_up" && it.when_iso;
+      const keep = it && (it.status === "open" || it.status === "done") && it.type !== "follow_up" && it.when_iso && !(it.status === "open" && store.isTentative(it));
       if (keep) continue;
       await run(DELETE, [config.calendarName, row.uid]);
       q.del.run(row.item_id);

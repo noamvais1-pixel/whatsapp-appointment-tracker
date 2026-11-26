@@ -19,7 +19,7 @@ export function closePastAppointments(now = Date.now()) {
     if (!it.when_iso || it.type === "follow_up") continue;
     const when = it.when_iso.length === 10 ? new Date(it.when_iso + "T23:59:00") : new Date(it.when_iso);
     if (Number.isNaN(when.getTime()) || when > limit) continue;
-    const tentative = it.confidence === "low" || /מוצע, לא אושר|Proposed, not confirmed/i.test(it.notes || "");
+    const tentative = store.isTentative(it);
     if (tentative) {
       const who = it.who || it.chat_name || "";
       const title = tr(`לקבל תשובה${who ? ` מ${who}` : ""} על ${it.title}`, `Get an answer${who ? ` from ${who}` : ""} about ${it.title}`);

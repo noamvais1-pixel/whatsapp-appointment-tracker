@@ -82,13 +82,18 @@ export function startServer(getClient) {
   app.get("/api/state", (req, res) => {
     res.json({
       status: state.status, qr: state.qrDataUrl, me: state.me, backfill: state.backfill, lastError: state.lastError, health: state.health, summary: summary(), calendar: calState, startedAt: state.health.startedAt,
-      today: localDateKey(), timezone: config.timezone, stats: store.stats(), items: store.allItems().map((i) => ({ ...i, in_calendar: inCalendar(i.id) })),
+      today: localDateKey(), timezone: config.timezone, stats: store.stats(), items: store.allItems().map((i) => ({ ...i, in_calendar: inCalendar(i.id), tentative: store.isTentative(i) })),
     });
   });
   app.post("/api/items/:id/status", (req, res) => {
     const { status } = req.body || {};
     if (!["open", "done", "cancelled"].includes(status)) return res.status(400).json({ error: "bad status" });
     store.setStatus(Number(req.params.id), status, "from dashboard");
+    res.json({ ok: true });
+    syncCalendar();
+  });
+  app.post("/api/items/:id/confirm", (req, res) => {
+    if (!store.confirmItem(Number(req.params.id))) return res.status(404).json({ error: "not found" });
     res.json({ ok: true });
     syncCalendar();
   });
@@ -432,7 +437,7 @@ const PAGE = /* html */ `<!doctype html>
 <meta name="theme-color" content="#171a22" media="(prefers-color-scheme: dark)">
 <title>פגישות ומעקבים</title>
 <style>
-  :root{--ink:#17181c;--muted:#5f6470;--line:rgba(255,255,255,.65);--accent:#1b7a4a;--accent2:#2fb673;--warn:#b4471d;
+  :root{--ink:#17181c;--muted:#5f6470;--line:rgba(255,255,255,.65);--accent:#1b7a4a;--accent2:#2fb673;--warn:#b4471d;--tent:#6b4d00;
     --glass:rgba(255,255,255,.52);--glass2:rgba(255,255,255,.34);--glass-strong:rgba(255,255,255,.72);
     --shadow:0 12px 32px rgba(25,35,70,.12),0 1px 0 rgba(255,255,255,.9) inset;--r:22px;--r2:16px}
   *{box-sizing:border-box}
@@ -480,7 +485,7 @@ const PAGE = /* html */ `<!doctype html>
   .card{border-radius:var(--r2);padding:13px 15px;margin-bottom:10px;display:grid;grid-template-columns:34px 1fr auto;gap:10px;align-items:start;
     background:var(--glass);-webkit-backdrop-filter:blur(24px) saturate(160%);backdrop-filter:blur(24px) saturate(160%);border:1px solid var(--line);box-shadow:var(--shadow);transition:transform .15s}
   .card:hover{transform:translateY(-1px)}
-  .card.done{opacity:.6}.ico{font-size:20px;line-height:1.2}.title{font-weight:650;cursor:pointer}.title:hover{text-decoration:underline}.when{font-weight:650;color:var(--accent)}.when.overdue{color:var(--warn)}
+  .card.done{opacity:.6}.ico{font-size:20px;line-height:1.2}.title{font-weight:650;cursor:pointer}.title:hover{text-decoration:underline}.when{font-weight:650;color:var(--accent)}.when.overdue{color:var(--warn)}.card.tent{border-style:dashed;opacity:.85}.card.tent .when{color:var(--muted)}.tentag{display:inline-block;font-size:12px;font-weight:650;color:var(--tent);background:rgba(209,154,0,.16);border-radius:999px;padding:1px 8px;margin-inline-start:6px}.day.tenthead{color:var(--tent)}
   .meta{font-size:13px;color:var(--muted);margin-top:2px}.quote{font-size:13px;color:var(--muted);margin-top:6px;border-right:2px solid rgba(0,0,0,.12);padding-right:8px;white-space:pre-wrap}
   .actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.actions button{padding:4px 11px;font-size:13px}
   .empty{color:var(--muted);padding:30px;text-align:center}
@@ -579,7 +584,7 @@ const PAGE = /* html */ `<!doctype html>
   .mph .dl{position:relative;z-index:1;background:rgba(255,255,255,.85);border:1px solid var(--line);border-radius:99px;padding:6px 12px;font-size:13px;cursor:pointer;display:inline-flex;gap:6px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.15);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
   .mph .dl:hover{background:#fff}.mph .lbl{position:absolute;bottom:4px;inset-inline:8px;font-size:11px;color:#333;background:rgba(255,255,255,.7);border-radius:8px;padding:1px 6px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   @media (prefers-color-scheme: dark){
-    :root{--ink:#f1f2f6;--muted:#a7acb8;--line:rgba(255,255,255,.14);--glass:rgba(30,34,44,.55);--glass2:rgba(30,34,44,.4);--glass-strong:rgba(50,55,68,.7);--accent:#3ed48c;--accent2:#1b7a4a;--warn:#ff9a7a;--shadow:0 12px 32px rgba(0,0,0,.35),0 1px 0 rgba(255,255,255,.08) inset}
+    :root{--ink:#f1f2f6;--muted:#a7acb8;--line:rgba(255,255,255,.14);--glass:rgba(30,34,44,.55);--glass2:rgba(30,34,44,.4);--glass-strong:rgba(50,55,68,.7);--accent:#3ed48c;--accent2:#1b7a4a;--warn:#ff9a7a;--tent:#f2c94c;--shadow:0 12px 32px rgba(0,0,0,.35),0 1px 0 rgba(255,255,255,.08) inset}
     body{background:#171a22;background-image:radial-gradient(900px 600px at 85% -10%,rgba(60,120,220,.45),transparent 60%),radial-gradient(700px 500px at -10% 30%,rgba(40,170,130,.35),transparent 60%),radial-gradient(800px 600px at 60% 110%,rgba(140,90,220,.35),transparent 60%)}
     .pill{background:rgba(62,212,140,.16)}.views button.on,.accts button.on,nav button.on{background:#fff;color:#111;border-color:#fff}
     .b{background:rgba(60,66,80,.8);border-color:rgba(255,255,255,.1)}.b.me{background:rgba(35,110,70,.7)}.b .q,.b .vc,.replybar{background:rgba(255,255,255,.08)}.mmenu,.fwd{background:rgba(40,44,56,.96);border-color:rgba(255,255,255,.12)}.b .mact{background:rgba(40,44,56,.85)}.mph .lbl,.mph .dl{color:#111}
@@ -736,15 +741,22 @@ function render(){
   const items=g[tab]; const list=document.getElementById('list');
   if(!items.length){ list.innerHTML='<div class="empty">'+(q?'לא נמצא כלום שמתאים לחיפוש בלשונית הזו. המספרים ליד כל לשונית מראים איפה יש תוצאות.':'אין כאן כלום.')+'</div>'; return; }
   let html='', last=null;
-  for(const it of items){ const d=key(it); if(tab!=='done'&&d!==last){ html+='<div class="day">'+dayLabel(d,S.today)+'</div>'; last=d; }
+  // Unconfirmed meetings/calls are not part of the agenda: they come after the rest, under their own heading.
+  const tent=it=>it.status==='open'&&it.tentative;
+  const ordered=tab==='done'?items:[...items.filter(it=>!tent(it)),...items.filter(tent)];
+  let inTent=false;
+  for(const it of ordered){ const d=key(it);
+    if(tab!=='done'&&tent(it)&&!inTent){ inTent=true; last=null; html+='<div class="day tenthead">⏳ ממתין לאישור – לא בסדר היום</div>'; }
+    if(tab!=='done'&&d!==last){ html+='<div class="day">'+dayLabel(d,S.today)+'</div>'; last=d; }
     const over=it.status==='open'&&d&&d<S.today;
-    html+='<div class="card '+(it.status!=='open'?'done':'')+'"><div class="ico">'+ICON[it.type]+'</div><div>'
-      +'<div><span class="when '+(over?'overdue':'')+'">'+esc(fmtWhen(it))+'</span> &nbsp;<span class="title" title="לפתוח את הצ\\'אט" onclick="openChat('+it.id+')">'+esc(it.title)+'</span></div>'
-      +'<div class="meta">'+[it.who, it.chat_name&&it.chat_name!==it.who?'צ\\'אט: '+it.chat_name:null, it.location, STATUS_HE[it.status]||null, it.confidence==='medium'?'ביטחון בינוני':it.confidence==='low'?'ביטחון נמוך':null, it.in_calendar?'📅 ביומן':null].filter(Boolean).map(esc).join(' · ')+'</div>'
+    html+='<div class="card '+(it.status!=='open'?'done':'')+(tent(it)?' tent':'')+'"><div class="ico">'+ICON[it.type]+'</div><div>'
+      +'<div><span class="when '+(over?'overdue':'')+'">'+esc(fmtWhen(it))+'</span> &nbsp;<span class="title" title="לפתוח את הצ\\'אט" onclick="openChat('+it.id+')">'+esc(it.title)+'</span>'+(tent(it)?'<span class="tentag">ממתין לאישור</span>':'')+'</div>'
+      +'<div class="meta">'+[it.who, it.chat_name&&it.chat_name!==it.who?'צ\\'אט: '+it.chat_name:null, it.location, STATUS_HE[it.status]||null, it.confidence==='medium'?'ביטחון בינוני':it.confidence==='low'&&!tent(it)?'ביטחון נמוך':null, it.in_calendar?'📅 ביומן':null].filter(Boolean).map(esc).join(' · ')+'</div>'
+      +(otherZone(it)?'<div class="meta">🕓 '+esc(it.when_text)+'</div>':'')
       +(it.notes?'<div class="meta">'+esc(it.notes)+'</div>':'')
       +(it.source_quote?'<div class="quote">„'+esc(it.source_quote)+'”</div>':'')
       +'</div><div class="actions">'
-      +(it.status==='open'?'<button onclick="setStatus('+it.id+',\\'done\\')">בוצע</button><button onclick="setStatus('+it.id+',\\'cancelled\\')">ביטול</button><button onclick="editWhen('+it.id+')">תאריך</button>':'<button onclick="setStatus('+it.id+',\\'open\\')">לפתוח מחדש</button>')
+      +(it.status==='open'?(tent(it)?'<button onclick="confirmItem('+it.id+')" title="הצד השני אישר – להכניס לסדר היום וליומן">אושר</button>':'')+'<button onclick="setStatus('+it.id+',\\'done\\')">בוצע</button><button onclick="setStatus('+it.id+',\\'cancelled\\')">ביטול</button><button onclick="editWhen('+it.id+')">תאריך</button>':'<button onclick="setStatus('+it.id+',\\'open\\')">לפתוח מחדש</button>')
       +'</div></div>'; }
   list.innerHTML=html;
 }
@@ -766,7 +778,10 @@ async function load(){ try{ S=await (await fetch('/api/state')).json(); }catch{ 
   document.getElementById('alerts').innerHTML=al.join('');
   render(); }
 async function run(url,body){ await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); load(); }
+// The time was converted from the other person's time zone: their wording names a different hour.
+function otherZone(it){ const t=(it.when_iso||'').split('T')[1]; const m=(it.when_text||'').match(/(\\d{1,2})[:.](\\d{2})/); return !!(t&&m&&!it.all_day&&(m[1].padStart(2,'0')+':'+m[2])!==t.slice(0,5)); }
 function setStatus(id,status){ run('/api/items/'+id+'/status',{status}); }
+function confirmItem(id){ run('/api/items/'+id+'/confirm'); }
 let checking=false;
 async function checkNow(){ if(checking) return; const b=document.getElementById('checkbtn'); checking=true; b.disabled=true; b.textContent='בודק…';
   try{ await fetch('/api/process',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}); }catch{}

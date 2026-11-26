@@ -34,7 +34,7 @@ async function processChatNow(chatId, chatName) {
     const existing = store.openItemsForChat(chatId);
     let items = [];
     try {
-      items = await extractItems({ chatName, contextMsgs: context, newMsgs: batch, existingItems: existing });
+      items = await extractItems({ chatName, chatId, contextMsgs: context, newMsgs: batch, existingItems: existing });
       reportGemini(true);
     } catch (e) {
       console.error(`[processor] extraction failed for "${chatName}": ${String(e.message).slice(0, 160)}`);

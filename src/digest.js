@@ -19,7 +19,9 @@ export function fmtWhen(it) {
 export function buildDigest(now = new Date()) {
   const today = localDateKey(now);
   const weekEnd = localDateKey(new Date(now.getTime() + 7 * DAY));
-  const items = store.openItems();
+  const all = store.openItems();
+  const items = all.filter((it) => !store.isTentative(it));
+  const waiting = all.filter((it) => store.isTentative(it) && (!it.when_iso || it.when_iso.slice(0, 10) >= today));
   const key = (it) => (it.when_iso || "").slice(0, 10);
   const icon = { meeting: "📅", call: "📞", follow_up: "✅" };
   const line = (it) => `${icon[it.type]} ${fmtWhen(it)} - ${it.title}${it.who ? ` (${it.who})` : ""}`;
@@ -34,6 +36,7 @@ export function buildDigest(now = new Date()) {
   parts.push(todays.length ? `\n*${tr("היום", "Today")}*\n${todays.map(line).join("\n")}` : tr("\n*היום*\nאין כלום מתוכנן.", "\n*Today*\nNothing planned."));
   if (overdue.length) parts.push(`\n*${tr("באיחור / לא סומן כבוצע", "Overdue / not marked done")}*\n${overdue.map(line).join("\n")}`);
   if (week.length) parts.push(`\n*${tr("7 הימים הקרובים", "Next 7 days")}*\n${week.map(line).join("\n")}`);
+  if (waiting.length) parts.push(`\n*${tr("ממתין לאישור (לא בסדר היום)", "Waiting for confirmation (not in the agenda)")}*\n${waiting.map((it) => `⏳ ${line(it).slice(line(it).indexOf(" ") + 1)}`).join("\n")}`);
   if (undated.length) parts.push(`\n*${tr("מעקבים בלי תאריך", "Follow-ups with no date")}*\n${undated.map(line).join("\n")}`);
   return parts.join("\n");
 }

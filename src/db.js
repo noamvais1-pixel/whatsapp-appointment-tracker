@@ -254,6 +254,20 @@ export function editItem(id, fields) {
   stmts.addHistory.run(id, "edited", JSON.stringify(fields));
 }
 export const getItem = (id) => stmts.getItem.get(id);
+
+// A meeting/call whose time was only proposed, or that Me accepted late and the other side has not
+// answered since. It stays visible but is kept apart from the agenda and out of the calendar.
+export const TENTATIVE_RE = /מוצע, לא אושר|ממתין לאישור|Proposed, not confirmed|Waiting for confirmation/i;
+export const isTentative = (it) => it.type !== "follow_up" && (it.confidence === "low" || TENTATIVE_RE.test(it.notes || ""));
+/** Me marked a tentative item as agreed: drop the low confidence and the "not confirmed" note. */
+export function confirmItem(id) {
+  const it = getItem(id);
+  if (!it) return false;
+  const notes = (it.notes || "").split("\n").map((l) => l.replace(/^\s*(מוצע, לא אושר|ממתין לאישור[^.:\-–]*|Proposed, not confirmed|Waiting for confirmation[^.:\-–]*)\s*[.:\-–]*\s*/i, "")).join("\n").trim();
+  db.prepare("UPDATE items SET confidence = 'high', notes = ?, updated_at = datetime('now') WHERE id = ?").run(notes || null, id);
+  stmts.addHistory.run(id, "confirmed", "from dashboard");
+  return true;
+}
 export const allItems = () => stmts.allItems.all();
 export const openItems = () => stmts.openItems.all();
 export const historyFor = (id) => stmts.historyFor.all(id);

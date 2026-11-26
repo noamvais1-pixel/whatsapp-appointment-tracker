@@ -21,6 +21,7 @@ const ItemSchema = z.object({
   location: z.string().nullable(),
   notes: z.string().nullable(),
   confidence: z.enum(["high", "medium", "low"]),
+  time_zone: z.enum(["mine", "theirs"]).nullable().optional(),
   source_msg_id: z.string(),
   source_quote: z.string(),
 });
@@ -47,10 +48,11 @@ const RESPONSE_JSON_SCHEMA = {
           location: nullable("string"),
           notes: nullable("string", "anything useful: what to bring, agenda, what was promised"),
           confidence: { type: "string", enum: ["high", "medium", "low"] },
+          time_zone: nullable("string", "'theirs' when when_iso is the other person's local time (see the time zone rule), 'mine' when it is Me's; null when there is no time"),
           source_msg_id: { type: "string", description: "id of the message that established this" },
           source_quote: { type: "string", description: "the exact message text this came from, trimmed" },
         },
-        required: ["action", "existing_id", "type", "title", "who", "when_iso", "all_day", "when_text", "location", "notes", "confidence", "source_msg_id", "source_quote"],
+        required: ["action", "existing_id", "type", "title", "who", "when_iso", "all_day", "when_text", "location", "notes", "confidence", "time_zone", "source_msg_id", "source_quote"],
       },
     },
   },
@@ -72,6 +74,9 @@ Rules:
 - Attachments: some messages are images or files. Small previews of images are attached to this request, labelled IMG1, IMG2... matching the [IMG1] tags in the message list. Look at them: a screenshot of a bank transfer / payment confirmation, a signed form, a receipt, or the document someone asked for usually means the related follow-up is DONE (Me sent the proof, or they sent what Me was waiting for). Use action "done" with the existing_id in that case. A photo unrelated to any open item is just ignored.
 - A file (PDF etc.) or image from Me sent shortly after someone gave bank details or asked Me to send something is very likely the thing they asked for - treat the follow-up as done unless the text says otherwise.
 - A time that one side only PROPOSED ("are you free today at 13:00?", "let's talk this evening") and the other side never confirmed is tentative: set confidence to "low" and start the notes with "${tr("מוצע, לא אושר", "Proposed, not confirmed")}". If the proposal was answered with a different time, use the agreed time.
+- A LATE yes is also tentative. When Me accepts a proposed time only after a long silence (roughly 12 hours or more after the proposal, or with an apology for answering late), or after that time has already passed in Me's timezone, the other side may no longer be available: unless the other side has replied since and confirmed, set confidence to "low" and the notes MUST begin with the words "${tr("ממתין לאישור", "Waiting for confirmation")}" followed by who needs to confirm (e.g. "${tr("ממתין לאישור של דנה - ענית באיחור", "Waiting for confirmation from Dana - you answered late")}"). Never write "confirmed" in the notes for such an item.
+- An existing item whose notes start with "${tr("מוצע, לא אושר", "Proposed, not confirmed")}" or "${tr("ממתין לאישור", "Waiting for confirmation")}" (or whose confidence is "low") is still unconfirmed. When the new messages confirm it (the other side says yes/great/see you then, or both sides clearly agree), return action "update" with its existing_id, confidence "high" and notes WITHOUT that opening phrase. This is the one case where a short "ok" does need output.
+- Time zones: the prompt may say the other person is in a different time zone than Me (from their phone number). A time THEY propose or write is then normally in their own local time unless the chat says otherwise ("your time", "Israel time", "שעון ישראל"). Do NOT convert it yourself: write when_iso exactly as they said it (their wall-clock time), set time_zone to "theirs", and put the original wording with their zone in when_text, e.g. "Thursday 12:30 their time (New York)". The program converts it. A time Me proposes is Me's: time_zone "mine". When Me simply agrees to their time ("12:30 works"), it is still "theirs". An existing item's when_iso is already in Me's timezone; if its when_text shows it was their time taken without conversion (the existing when_iso hour equals the hour they said), return an "update" with their wall-clock time and time_zone "theirs". A hint that a time is in their zone: Me accepts it at a moment when that hour has already passed in Me's timezone. Without a time zone line in the prompt, time_zone is "mine".
 - Titles are short and specific. Notes hold the detail. Do not invent details not in the messages.
 - Return an empty items list when there is nothing actionable.
 - Write title, notes, when_text and location in ${tr("Hebrew", "English")} (keep people's and business names as they appear in the chat).
@@ -228,17 +233,68 @@ ${renderMessages(msgs, tz)}`;
   }
 }
 
-export async function extractItems({ chatName, contextMsgs, newMsgs, existingItems }) {
+// Main time zone for an international dialing prefix (longest prefix wins). For countries with
+// several zones this is the most populated one; the prompt says it is a guess.
+const PREFIX_TZ = [
+  ["1", "America/New_York"], ["44", "Europe/London"], ["353", "Europe/Dublin"], ["33", "Europe/Paris"], ["32", "Europe/Brussels"],
+  ["31", "Europe/Amsterdam"], ["49", "Europe/Berlin"], ["41", "Europe/Zurich"], ["43", "Europe/Vienna"], ["39", "Europe/Rome"],
+  ["34", "Europe/Madrid"], ["351", "Europe/Lisbon"], ["36", "Europe/Budapest"], ["48", "Europe/Warsaw"], ["420", "Europe/Prague"],
+  ["40", "Europe/Bucharest"], ["380", "Europe/Kyiv"], ["7", "Europe/Moscow"], ["30", "Europe/Athens"], ["90", "Europe/Istanbul"],
+  ["972", "Asia/Jerusalem"], ["971", "Asia/Dubai"], ["91", "Asia/Kolkata"], ["86", "Asia/Shanghai"], ["81", "Asia/Tokyo"],
+  ["61", "Australia/Sydney"], ["64", "Pacific/Auckland"], ["27", "Africa/Johannesburg"], ["52", "America/Mexico_City"],
+  ["54", "America/Argentina/Buenos_Aires"], ["55", "America/Sao_Paulo"], ["56", "America/Santiago"], ["57", "America/Bogota"],
+];
+const offsetMin = (tz, at) => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+    .formatToParts(at).map((x) => [x.type, x.value]));
+  return Math.round((Date.UTC(+p.year, p.month - 1, +p.day, +p.hour, +p.minute) - Math.floor(at / 60000) * 60000) / 60000);
+};
+
+/** [phone, prefix, zone] for a one-to-one chat whose number points to a known country; else null. */
+function zoneFor(chatId) {
+  if (!chatId || chatId.endsWith("@g.us")) return null;
+  const phone = store.getPhone(chatId)?.phone || (/^\d+@c\.us$/.test(chatId) ? chatId.split("@")[0] : null);
+  if (!phone) return null;
+  const hit = PREFIX_TZ.filter(([p]) => phone.startsWith(p)).sort((a, b) => b[0].length - a[0].length)[0];
+  return hit ? [phone, ...hit] : null;
+}
+
+/** "YYYY-MM-DDTHH:MM" as a wall-clock time in fromTz -> the same moment as a wall-clock time in toTz. */
+export function convertWall(iso, fromTz, toTz) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || "");
+  if (!m) return iso;
+  const guess = Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
+  let at = guess - offsetMin(fromTz, guess) * 60000;
+  at = guess - offsetMin(fromTz, at) * 60000; // second pass settles a DST change between guess and result
+  const local = new Date(at + offsetMin(toTz, at) * 60000).toISOString();
+  return local.slice(0, 16);
+}
+
+/** One line for the prompt when a one-to-one chat's phone number points to another time zone than Me's. */
+export function zoneHint(chatId, tz = config.timezone, at = Date.now()) {
+  const z = zoneFor(chatId);
+  if (!z) return null;
+  const [phone, ...hit] = z;
+  const diff = offsetMin(hit[1], at) - offsetMin(tz, at);
+  if (diff === 0) return null;
+  const h = Math.abs(diff) / 60;
+  const city = hit[1].split("/").pop().replace(/_/g, " ");
+  return `The other person's phone number is +${phone}, so they are probably in time zone ${hit[1]} (${city})${hit[0] === "1" ? " - a guess: North America has several zones, the chat may say otherwise" : ""}. `
+    + `Their local time is currently ${h} hour${h === 1 ? "" : "s"} ${diff < 0 ? "behind" : "ahead of"} Me (${fmtTs(Math.floor(at / 1000), hit[1])} for them).`;
+}
+
+export async function extractItems({ chatName, chatId, contextMsgs, newMsgs, existingItems }) {
   const tz = config.timezone;
+  const zone = zoneHint(chatId, tz);
   const { parts, tags } = imageParts(newMsgs);
   const now = fmtTs(Math.floor(Date.now() / 1000), tz);
   const existing = existingItems.length
-    ? JSON.stringify(existingItems.map((i) => ({ id: i.id, type: i.type, title: i.title, who: i.who, when_iso: i.when_iso, when_text: i.when_text, notes: i.notes })))
+    ? JSON.stringify(existingItems.map((i) => ({ id: i.id, type: i.type, title: i.title, who: i.who, when_iso: i.when_iso, when_text: i.when_text, notes: i.notes, confidence: i.confidence })))
     : "(none)";
 
   const prompt = `Chat: ${chatName}
 Timezone: ${tz}
-Current time: ${now}
+Current time: ${now}${zone ? `\nTIME ZONE OF THE OTHER PERSON: ${zone}` : ""}
 
 Existing OPEN items already tracked for this chat:
 ${existing}
@@ -263,6 +319,11 @@ ${renderMessages(newMsgs, tz, tags)}`;
   } catch (e) {
     console.warn(`[extract] unusable output for chat "${chatName}": ${e.message.split("\n")[0]}; skipping`);
     return [];
+  }
+  // Times said in the other person's zone are converted to Me's here, not by the model.
+  const theirs = zone ? zoneFor(chatId)?.[2] : null;
+  for (const it of parsed.items) {
+    if (theirs && it.time_zone === "theirs" && !it.all_day && /T\d{2}:\d{2}/.test(it.when_iso || "")) it.when_iso = convertWall(it.when_iso, theirs, tz);
   }
   return parsed.items;
 }
