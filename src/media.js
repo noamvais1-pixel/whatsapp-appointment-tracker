@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { execFile } from "node:child_process";
 import { DATA_DIR, config } from "./config.js";
 import * as store from "./db.js";
@@ -204,3 +205,48 @@ export function requestMedia(id) {
   queueMedia([id], { first: true });
 }
 export const retryMedia = requestMedia;
+
+const TYPE_NAME = { image: ["תמונה", "Photo"], video: ["סרטון", "Video"], ptt: ["הודעה קולית", "Voice note"], audio: ["קובץ שמע", "Audio"], document: ["קובץ", "File"] };
+const cleanName = (s) => String(s || "").replace(/[\/\\:*?"<>|\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+
+/**
+ * Copy one attachment (picture, file, voice note, video) into the Mac's Downloads folder and show it in Finder.
+ * If it is not on this Mac yet it is fetched from WhatsApp first (waits up to ~90 seconds). Returns the saved path.
+ */
+export async function saveToDownloads(id) {
+  let row = store.getMedia(id);
+  if (!row || row.status !== "ok" || !row.path || !fs.existsSync(row.path)) {
+    if (row?.status === "too_large") throw new Error(tr("הקובץ גדול מדי להורדה", "The file is too large to download"));
+    requestMedia(id);
+    const until = Date.now() + 90000;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      row = store.getMedia(id);
+      if (row?.status === "ok" && row.path && fs.existsSync(row.path)) break;
+      if (row && ["failed", "too_large", "expired"].includes(row.status) && !queued.has(id)) throw new Error(row.error || tr("לא הצלחתי להוריד", "Couldn't download"));
+      if (Date.now() > until) throw new Error(tr("ההורדה לוקחת יותר מדי זמן, אפשר לנסות שוב בעוד רגע", "The download is taking too long, try again in a moment"));
+    }
+  }
+  const msg = store.getMessage(id);
+  const ext = path.extname(row.path);
+  let name;
+  if (row.filename && cleanName(row.filename)) {
+    name = cleanName(row.filename);
+    if (!path.extname(name)) name += ext;
+  } else {
+    const d = new Date((msg?.ts || Date.now() / 1000) * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    const when = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}`;
+    const kind = tr(...(TYPE_NAME[msg?.media_type] || TYPE_NAME.document));
+    const who = cleanName(msg?.from_me ? "" : msg?.sender || msg?.chat_name || "");
+    name = [kind, who, when].filter(Boolean).join(" - ") + ext;
+  }
+  const dir = path.join(os.homedir(), "Downloads");
+  fs.mkdirSync(dir, { recursive: true });
+  const stem = name.slice(0, name.length - path.extname(name).length), e = path.extname(name);
+  let out = path.join(dir, name);
+  for (let i = 2; fs.existsSync(out); i++) out = path.join(dir, `${stem} (${i})${e}`);
+  fs.copyFileSync(row.path, out);
+  run("open", ["-R", out]).catch(() => {}); // show it in Finder
+  return out;
+}

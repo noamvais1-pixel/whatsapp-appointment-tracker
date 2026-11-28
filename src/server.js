@@ -7,7 +7,7 @@ import { buildDigest, localDateKey } from "./digest.js";
 import { summary } from "./status.js";
 import { syncCalendar, calState, inCalendar } from "./calendar.js";
 import { checkForUpdates, updState } from "./updater.js";
-import { openMedia, requestMedia, isQueued, makePreview, previewBytes } from "./media.js";
+import { openMedia, saveToDownloads, requestMedia, isQueued, makePreview, previewBytes } from "./media.js";
 import pkg from "whatsapp-web.js";
 const { MessageMedia } = pkg;
 import fs from "node:fs";
@@ -270,6 +270,10 @@ export function startServer(getClient) {
   app.post("/api/media/:id/open", async (req, res) => {
     try { await openMedia(req.params.id); res.json({ ok: true }); }
     catch (e) { res.status(404).json({ error: e.message }); }
+  });
+  app.post("/api/media/:id/save", async (req, res) => {
+    try { const file = await saveToDownloads(req.params.id); res.json({ ok: true, file, name: path.basename(file) }); }
+    catch (e) { res.status(500).json({ error: e.message }); }
   });
   app.post("/api/media/:id/retry", (req, res) => { requestMedia(req.params.id); res.json({ ok: true }); });
   // Start a chat with a number that may not be in the list yet ("050-1234567", "+972 50…", "+1 …").
@@ -576,6 +580,7 @@ const PAGE = /* html */ `<!doctype html>
   #panel.drop .msgs{outline:3px dashed var(--accent);outline-offset:-8px}
   .mimg{max-width:260px;max-height:280px;border-radius:12px;display:block;cursor:zoom-in;margin-bottom:4px}
   .maud{width:260px;display:block;margin-bottom:4px}.mvid{max-width:260px;border-radius:12px;display:block;margin-bottom:4px}
+  .msave{display:flex;gap:6px;align-items:center;font-size:12px;padding:3px 10px;margin:2px 0 4px;border-radius:99px;cursor:pointer}
   .mfile{display:inline-flex;gap:6px;align-items:center;font-size:13px;margin-bottom:4px}
   .mdoc{display:block;max-width:220px;max-height:260px;border-radius:10px;border:1px solid rgba(0,0,0,.08);cursor:pointer;margin-bottom:6px;background:#fff}.mnote{font-size:12px;color:var(--muted);display:block;margin-bottom:4px}
   .mph{position:relative;width:220px;height:150px;border-radius:12px;overflow:hidden;background:rgba(120,130,150,.25);display:flex;align-items:center;justify-content:center;margin-bottom:4px}
@@ -836,6 +841,7 @@ function msgMenu(e){ e.stopPropagation(); const id=e.target.closest('.b').datase
   const age=Date.now()/1000-m.ts, opts=[];
   if(!m.deleted_at&&!cur.statuses) opts.push(['↩️ תגובה',()=>replyMsg(m)]);
   if(!m.deleted_at) opts.push(['↪️ העברה',()=>fwdMsg(m)],['☑️ בחירת כמה הודעות להעברה',()=>startSelect(m)]);
+  if(m.media_type&&m.media_type!=='sticker'&&!m.deleted_at&&m.media_status!=='too_large') opts.push(['💾 שמירה בתיקיית ההורדות',()=>{ saveMedia(m.id,null); setTimeout(()=>loadChat(false),2000); }]);
   if(m.from_me&&!m.deleted_at) opts.push(['👁 מי קרא',()=>readInfo(m)]);
   if(m.from_me&&!m.deleted_at&&!m.media_type&&age<15*60) opts.push(['✏️ עריכה',()=>editMsg(m)]);
   if(m.from_me&&!m.deleted_at&&age<60*3600) opts.push(['🗑 מחיקה אצל כולם',()=>delMsg(m,true)]);
@@ -950,7 +956,8 @@ function contactHtml(m){ if(!(m.body||'').startsWith('[איש קשר]')) return 
   return rows.map(r=>{ const parts=r.split(' · '); const name=isTel(parts[0])?'':parts[0]; const tel=parts.find(isTel)||'';
     return '<div class="vc"><span class="av" aria-hidden="true">👤</span><span class="nm"><b>'+esc(name||'איש קשר')+'</b>'+parts.slice(name?1:0).map(p=>'<span dir="ltr">'+esc(p)+'</span>').join('')+'</span>'+(tel?'<button type="button" onclick="startChatByNumber(this.dataset.n)" data-n="'+esc(tel)+'">לפתוח צ\\'אט</button>':'')+'</div>'; }).join('')||'<div class="vc"><span class="av">👤</span><span class="nm"><b>איש קשר</b></span></div>'; }
 function bodyText(m){ if(contactHtml(m)) return ''; if(m.media_type&&m.media_type!=='sticker'&&m.body&&m.body.startsWith('[')){ const i=m.body.indexOf(']'); return i>0?m.body.slice(i+1).trim():''; } return mlbl(m.body||''); }
-function mediaHtml(m){ if(!m.media_type||m.media_type==='sticker') return ''; const url='/api/media/'+encodeURIComponent(m.id); const id=esc(m.id);
+function mediaHtml(m){ const h=mediaInner(m); return m.media_status==='ok'&&h?h+'<button class="msave" onclick="saveMedia(\\''+esc(m.id)+'\\',this)" title="לשמור עותק בתיקיית ההורדות במחשב">💾 שמירה בהורדות</button>':h; }
+function mediaInner(m){ if(!m.media_type||m.media_type==='sticker') return ''; const url='/api/media/'+encodeURIComponent(m.id); const id=esc(m.id);
   if(m.media_status==='ok'){ const mime=m.media_mime||'';
     if(mime.startsWith('image/')) return '<img class="mimg" alt="לפתוח את התמונה" src="'+url+'" onclick="openMedia(\\''+id+'\\')" title="לפתיחה בגודל מלא">';
     if(mime.startsWith('audio/')) return '<audio class="maud" controls preload="metadata" src="'+url+'"></audio>';
@@ -967,6 +974,11 @@ function mediaHtml(m){ if(!m.media_type||m.media_type==='sticker') return ''; co
   const note=m.media_status==='failed'||m.media_status==='expired'?'<span class="lbl">'+esc(m.media_error||'לא הצלחתי להוריד')+'</span>':(small?'':'<span class="lbl">'+ICONS[m.media_type]+' '+esc(name)+'</span>');
   return '<div class="mph'+(small?' small':'')+'">'+bg+(small?'<span style="position:relative;z-index:1;margin-inline-end:8px">'+ICONS[m.media_type]+' '+esc(name)+'</span>':'')+btn+note+'</div>'; }
 async function downloadMedia(id){ await fetch('/api/media/'+encodeURIComponent(id)+'/download',{method:'POST'}); setTimeout(()=>loadChat(false),1500); setTimeout(()=>loadChat(false),6000); }
+async function saveMedia(id,btn){ const old=btn&&btn.textContent; if(btn){ btn.disabled=true; btn.textContent='⏳ שומר…'; }
+  try{ const r=await fetch('/api/media/'+encodeURIComponent(id)+'/save',{method:'POST'}); const j=await r.json().catch(()=>({}));
+    if(!r.ok){ alert('השמירה נכשלה: '+(j.error||r.status)); if(btn) btn.textContent=old; return; }
+    if(btn) btn.textContent='✅ נשמר בהורדות'; else alert('נשמר בתיקיית ההורדות: '+j.name);
+  }finally{ if(btn){ btn.disabled=false; setTimeout(()=>{ if(btn.isConnected) btn.textContent=old; },4000); } } }
 async function openMedia(id){ const r=await fetch('/api/media/'+encodeURIComponent(id)+'/open',{method:'POST'}); if(!r.ok) alert('הקובץ לא זמין'); }
 async function retryMedia(id){ await fetch('/api/media/'+encodeURIComponent(id)+'/retry',{method:'POST'}); setTimeout(()=>loadChat(false),3000); }
 let pending=null; // {file, name, mimetype, data(base64), previewUrl}
