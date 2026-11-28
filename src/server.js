@@ -580,7 +580,6 @@ const PAGE = /* html */ `<!doctype html>
   #panel.drop .msgs{outline:3px dashed var(--accent);outline-offset:-8px}
   .mimg{max-width:260px;max-height:280px;border-radius:12px;display:block;cursor:zoom-in;margin-bottom:4px}
   .maud{width:260px;display:block;margin-bottom:4px}.mvid{max-width:260px;border-radius:12px;display:block;margin-bottom:4px}
-  .msave{display:flex;gap:6px;align-items:center;font-size:12px;padding:3px 10px;margin:2px 0 4px;border-radius:99px;cursor:pointer}
   .mfile{display:inline-flex;gap:6px;align-items:center;font-size:13px;margin-bottom:4px}
   .mdoc{display:block;max-width:220px;max-height:260px;border-radius:10px;border:1px solid rgba(0,0,0,.08);cursor:pointer;margin-bottom:6px;background:#fff}.mnote{font-size:12px;color:var(--muted);display:block;margin-bottom:4px}
   .mph{position:relative;width:220px;height:150px;border-radius:12px;overflow:hidden;background:rgba(120,130,150,.25);display:flex;align-items:center;justify-content:center;margin-bottom:4px}
@@ -956,8 +955,7 @@ function contactHtml(m){ if(!(m.body||'').startsWith('[איש קשר]')) return 
   return rows.map(r=>{ const parts=r.split(' · '); const name=isTel(parts[0])?'':parts[0]; const tel=parts.find(isTel)||'';
     return '<div class="vc"><span class="av" aria-hidden="true">👤</span><span class="nm"><b>'+esc(name||'איש קשר')+'</b>'+parts.slice(name?1:0).map(p=>'<span dir="ltr">'+esc(p)+'</span>').join('')+'</span>'+(tel?'<button type="button" onclick="startChatByNumber(this.dataset.n)" data-n="'+esc(tel)+'">לפתוח צ\\'אט</button>':'')+'</div>'; }).join('')||'<div class="vc"><span class="av">👤</span><span class="nm"><b>איש קשר</b></span></div>'; }
 function bodyText(m){ if(contactHtml(m)) return ''; if(m.media_type&&m.media_type!=='sticker'&&m.body&&m.body.startsWith('[')){ const i=m.body.indexOf(']'); return i>0?m.body.slice(i+1).trim():''; } return mlbl(m.body||''); }
-function mediaHtml(m){ const h=mediaInner(m); return m.media_status==='ok'&&h?h+'<button class="msave" onclick="saveMedia(\\''+esc(m.id)+'\\',this)" title="לשמור עותק בתיקיית ההורדות במחשב">💾 שמירה בהורדות</button>':h; }
-function mediaInner(m){ if(!m.media_type||m.media_type==='sticker') return ''; const url='/api/media/'+encodeURIComponent(m.id); const id=esc(m.id);
+function mediaHtml(m){ if(!m.media_type||m.media_type==='sticker') return ''; const url='/api/media/'+encodeURIComponent(m.id); const id=esc(m.id);
   if(m.media_status==='ok'){ const mime=m.media_mime||'';
     if(mime.startsWith('image/')) return '<img class="mimg" alt="לפתוח את התמונה" src="'+url+'" onclick="openMedia(\\''+id+'\\')" title="לפתיחה בגודל מלא">';
     if(mime.startsWith('audio/')) return '<audio class="maud" controls preload="metadata" src="'+url+'"></audio>';
