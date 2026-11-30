@@ -403,6 +403,7 @@ function createClient({ onReady } = {}) {
     await runBackfill();
     await markDeletedOnPage();
     onReady?.(client);
+    setTimeout(() => repairMissedOnce(), 30_000); // in the background, after startup has settled
     processPending().catch((e) => console.error("[process]", e.message)); // analyse whatever the read found, in the background
     setTimeout(() => resolveAllPhones(), 60_000);
   });
@@ -429,12 +430,23 @@ function createClient({ onReady } = {}) {
   // Edited messages: keep the original text alongside the new one.
   // Unread count changed (a new message, or the chat was read on the phone): update the cached chat list right away.
   client.on("unread_count", (chat) => {
+    if (chat?.unreadCount) scheduleCatchUp(chat.id?._serialized);
     const e = chatListCache.list.find((c) => c.id === chat?.id?._serialized);
     if (e && e.unread !== (chat.unreadCount || 0)) {
       e.unread = chat.unreadCount || 0;
       if (!e.unread) console.log(`[chats] read on the phone: ${e.name}`);
     }
   });
+
+  // A message that arrived still locked: WhatsApp has to set up the secure connection with that person again
+  // (typical for someone's first message after a long silence). When it unlocks it often doesn't come through
+  // as a new message, so read the chat again shortly.
+  client.on("message_ciphertext", (msg) => {
+    const id = msg.fromMe ? msg.to : msg.from;
+    console.log(`[msg] a message is still locked (waiting for WhatsApp to unlock it): ${String(id).slice(-20)}`);
+    scheduleCatchUp(id);
+  });
+  client.on("message_ciphertext_failed", (msg) => scheduleCatchUp(msg.fromMe ? msg.to : msg.from));
 
   // My message was delivered / read / played: update its ticks.
   client.on("message_ack", (msg, ack) => {
@@ -464,6 +476,7 @@ function createClient({ onReady } = {}) {
       }
       const chat = await msg.getChat();
       if (!chatAllowed(chat)) return;
+      scheduleCatchUp(chat.id._serialized); // in case a message just before this one never came through (see catchUpChat)
       const rec = toRecord(msg, chat);
       reportRead(true);
       state.health.lastMessageAt = Date.now();
@@ -741,6 +754,60 @@ async function backfill(client) {
   if (failed === 0) store.setMeta("last_backfill_ts", Math.floor(Date.now() / 1000)); // a pass with failures gets re-read next time
   state.backfill = null;
   console.log(`[backfill] finished${failed ? ` (${failed} chats could not be read; they will be retried)` : ""}`);
+}
+
+/**
+ * Someone's first message after a long silence often arrives locked ("waiting for this message"): WhatsApp has to
+ * set up the secure connection with them again. When it unlocks a few seconds later, WhatsApp Web often doesn't
+ * announce it as a new message, so only the automatic greeting (or my reply) got saved and their message was lost
+ * for good (the next catch-up read only looks at messages newer than the last read). So after any activity in a chat,
+ * read its newest messages again a little later and save whatever is missing.
+ */
+const CATCH_UP_AFTER = [20_000, 3 * 60_000]; // once soon, once more in case unlocking took longer
+const catchUps = new Set();
+function scheduleCatchUp(chatId) {
+  if (!chatId || typeof chatId !== "string" || chatId === STATUS_ID || catchUps.has(chatId)) return;
+  catchUps.add(chatId);
+  CATCH_UP_AFTER.forEach((ms, i) => setTimeout(async () => {
+    try { await catchUpChat(chatId); }
+    catch (e) { if (!transientPage(e)) console.warn(`[catch-up] ${chatId.slice(-20)}: ${String(e.message).slice(0, 80)}`); }
+    finally { if (i === CATCH_UP_AFTER.length - 1) catchUps.delete(chatId); }
+  }, ms));
+}
+/** Save messages WhatsApp holds for this chat that the app doesn't have. Returns how many were added. */
+async function catchUpChat(chatId, { limit = 20, since = 0 } = {}) {
+  if (!current || state.status !== "ready") return 0;
+  const chat = await current.getChatById(chatId);
+  if (!chat || !chatAllowed(chat)) return 0;
+  const recent = Math.floor(Date.now() / 1000) - 2 * 86400;
+  let added = 0;
+  for (const m of await fetchWithRetry(chat, { limit })) {
+    if (m.timestamp < since) continue;
+    const rec = toRecord(m, chat);
+    // older ones are just kept for the record, not sent for analysis again
+    if (rec && storeRecord(rec, rec.ts < recent ? 1 : 0)) {
+      added++;
+      console.log(`[catch-up] missed message saved: ${rec.chatName} / ${rec.sender}: ${rec.body.slice(0, 60)}`);
+    }
+  }
+  return added;
+}
+/** One-time pass for messages lost this way before the fix: re-read every chat with activity in the backfill window. */
+async function repairMissedOnce() {
+  if (store.getMeta("repair_missed_v1") || !current || state.status !== "ready") return;
+  try {
+    const since = Math.floor(Date.now() / 1000) - config.backfillDays * 86400;
+    const chats = (await current.getChats()).filter((c) => chatAllowed(c) && c.id._serialized !== STATUS_ID && (c.timestamp || 0) >= since);
+    let added = 0;
+    for (const c of chats) {
+      try { added += await catchUpChat(c.id._serialized, { limit: 60, since }); }
+      catch (e) { if (transientPage(e)) throw e; }
+    }
+    store.setMeta("repair_missed_v1", String(Date.now()));
+    console.log(`[catch-up] one-time check of ${chats.length} chats: ${added} missed messages saved`);
+  } catch (e) {
+    console.warn("[catch-up] one-time check stopped (will retry next start):", String(e.message).slice(0, 100));
+  }
 }
 
 export async function sendToSelf(client, text) {
