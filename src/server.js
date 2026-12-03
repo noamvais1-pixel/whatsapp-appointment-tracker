@@ -887,6 +887,7 @@ function msgMenu(e){ e.stopPropagation(); const id=e.target.closest('.b').datase
 document.getElementById('pmsgs').addEventListener('contextmenu',e=>{ const b=e.target.closest('.b'); if(!b||e.target.closest('a')||String(getSelection())) return; e.preventDefault(); msgMenu(e); });
 // ticks on my messages, as in WhatsApp: ✓ sent, ✓✓ grey delivered, ✓✓ blue read. Click them for who read it.
 function ticks(m){ if(!m.from_me||m.deleted_at) return '';
+  if(/^(📞|🎥) (שיחה|שיחת|Voice call|Video call)/.test(m.body||'')) return ''; // call lines never get WhatsApp's sent/delivered marks
   const a=m.ack||0, t=a>=3?['✓✓','rd','נקראה']:a===2?['✓✓','','נמסרה, עדיין לא נקראה']:a===1?['✓','','נשלחה, עדיין לא נמסרה']:['🕓','','ממתינה לשליחה'];
   return ' <span class="tk '+t[1]+'" title="'+t[2]+' (לחיצה: מי קרא)" onclick="event.stopPropagation();readInfo(pmsgs[this.closest(&quot;.b&quot;).dataset.id])">'+t[0]+'</span>'; }
 async function readInfo(m){ if(!m) return; let j; try{ const r=await fetch('/api/messages/'+encodeURIComponent(m.id)+'/info'); j=await r.json(); if(!r.ok) throw new Error(j.error||''); }catch(e){ alert('לא הצלחתי לבדוק מי קרא: '+(e.message||'')); return; }
