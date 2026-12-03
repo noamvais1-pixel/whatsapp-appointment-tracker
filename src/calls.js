@@ -162,6 +162,8 @@ export async function current() {
     raw.connectedAt = connectedAt.get(raw.id) || null;
   }
   if (raw && !raw.pending && Date.now() - shareNote.at < 12000) raw.shareNote = shareNote.text;
+  if (raw && !raw.pending && raw.connected && raw.cameraOn && !raw.sharing) cameraWasOn.add(raw.id);
+  if (!raw) { cameraWasOn.clear(); cameraTurnedOff.clear(); } // no call: forget the last call's camera choices
   const scr = screenRunning();
   if (scr && !shareStarting && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
   stateCache = { at: Date.now(), value: raw };
@@ -249,9 +251,10 @@ export async function mute(on) {
 
 /** Turn my camera on or off during a call. */
 const cameraTurnedOff = new Set(); // calls where I switched my camera off myself
+const cameraWasOn = new Set(); // calls where my camera was on (so my own preview may stay while sharing)
 export async function camera(on) {
   const c = await current().catch(() => null);
-  if (c?.id) on ? cameraTurnedOff.delete(c.id) : cameraTurnedOff.add(c.id);
+  if (c?.id) on ? (cameraTurnedOff.delete(c.id), cameraWasOn.add(c.id)) : cameraTurnedOff.add(c.id);
   const status = await run(async (on) => (await window.require("WAWebVoipStackInterface").getVoipStackInterface()).setCallVideoMute(!on), !!on);
   fresh();
   return status;
@@ -333,9 +336,12 @@ export function selfFrame() {
   selfJob ??= (async () => {
     try {
       const c = await current().catch(() => null);
-      const allow = !!(c && !c.pending && c.connected && !cameraTurnedOff.has(c.id)); // never open the camera after I turned it off
-      const b64 = await withTimeout(page().evaluate((a) => window.__trkScreen?.self?.(a) || null, allow), 3000).catch(() => null);
-      lastSelf = { at: Date.now(), buf: b64 ? Buffer.from(b64, "base64") : null };
+      // The preview-only camera may open only in a call where my camera really was on (seen sending to
+      // the call, or switched on by me), and never after I turned it off or when the camera failed.
+      const allow = !!(c && !c.pending && c.connected && cameraWasOn.has(c.id) && !cameraTurnedOff.has(c.id) && !c.cameraProblem);
+      const r = await withTimeout(page().evaluate((a) => window.__trkScreen?.self?.(a) || null, allow), 3000).catch(() => null);
+      if (r?.fromCall && c?.id) cameraWasOn.add(c.id);
+      lastSelf = { at: Date.now(), buf: r?.b64 ? Buffer.from(r.b64, "base64") : null };
       return lastSelf.buf;
     } finally { selfJob = null; }
   })();
@@ -350,7 +356,7 @@ export const sharedFrame = () => (screenRunning() ? lastShared : null);
 // (fewer pictures a second rather than a blurry picture).
 async function installScreenRelay(onPage = null) {
   const install = () => {
-    const V = 4;
+    const V = 5;
     if (window.__trkScreen?.v === V) return;
     const md = navigator.mediaDevices;
     const orig = window.__trkScreen?.orig || md.getDisplayMedia.bind(md);
@@ -393,7 +399,7 @@ async function installScreenRelay(onPage = null) {
       const g = T.camCv.getContext("2d");
       g.setTransform(-1, 0, 0, 1, T.camCv.width, 0); // mirrored, like a mirror and like WhatsApp's own preview
       g.drawImage(v, 0, 0, T.camCv.width, T.camCv.height);
-      return T.camCv.toDataURL("image/jpeg", 0.75).split(",")[1];
+      return { b64: T.camCv.toDataURL("image/jpeg", 0.75).split(",")[1], fromCall: src === T.cam };
     };
     T.stopPreview = () => {
       if (!T.preview) return;
