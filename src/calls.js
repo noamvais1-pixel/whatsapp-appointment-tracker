@@ -8,6 +8,7 @@ import { getClient, state, chatTitle, toRecord, storeRecord } from "./whatsapp.j
 import * as store from "./db.js";
 import { notify } from "./notify.js";
 import { tr } from "./i18n.js";
+import { startScreen, stopScreen, screenRunning } from "./screen.js";
 
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), ms))]);
 const page = () => {
@@ -158,6 +159,8 @@ export async function current() {
     if (raw.connected && !connectedAt.has(raw.id)) connectedAt.set(raw.id, Date.now());
     raw.connectedAt = connectedAt.get(raw.id) || null;
   }
+  const scr = screenRunning();
+  if (scr && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
   stateCache = { at: Date.now(), value: raw };
   return raw;
 }
@@ -246,15 +249,76 @@ export async function camera(on) {
   return status;
 }
 
-/** Share my screen (true) or stop sharing (false). */
+/**
+ * Share my screen (true) or stop sharing (false).
+ * Headless Chrome has no screen to capture, so WhatsApp's request for the screen is answered with a canvas
+ * on its page, and the tracker paints the Mac's screen pictures (screen.js) into that canvas.
+ */
 export async function share(on) {
+  if (on) {
+    await installScreenRelay();
+    try {
+      await startScreen(pushScreenFrame);
+    } catch {
+      stopScreen();
+      throw new Error(tr("אין גישה למסך. צריך להפעיל את 'מעקב פגישות' בהגדרות המערכת > פרטיות ואבטחה > הקלטת מסך, ולפתוח את התוכנה מחדש.",
+        "No access to the screen. Turn on 'מעקב פגישות' in System Settings > Privacy & Security > Screen Recording, then reopen the app."));
+    }
+    await pushScreenFrame.flush();
+  }
   const status = await run(async (on) => {
+    window.__trkScreen && (window.__trkScreen.on = on);
     const s = await window.require("WAWebVoipStackInterface").getVoipStackInterface();
     return on ? s.startScreenShare() : s.stopScreenShare();
   }, !!on);
+  if (!on || (status && status !== 0)) stopScreen();
   fresh();
   return status;
 }
+
+// The canvas WhatsApp gets instead of the screen. Installed once per page (again after a page reload).
+async function installScreenRelay() {
+  await run(() => {
+    if (window.__trkScreen) return;
+    const cv = document.createElement("canvas");
+    cv.width = 1280; cv.height = 720;
+    const ctx = cv.getContext("2d");
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    const T = (window.__trkScreen = { on: false });
+    const md = navigator.mediaDevices;
+    const orig = md.getDisplayMedia.bind(md);
+    md.getDisplayMedia = async (c) => (T.on ? cv.captureStream(15) : orig(c));
+    T.draw = async (b64) => {
+      const bin = atob(b64);
+      const u = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+      const bmp = await createImageBitmap(new Blob([u], { type: "image/jpeg" }));
+      const k = Math.min(1, 1600 / bmp.width), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      ctx.drawImage(bmp, 0, 0, w, h);
+      bmp.close();
+    };
+  });
+}
+
+// Paint the newest screen picture into the page; pictures that arrive while one is being painted
+// replace each other, so a slow moment never builds a queue.
+let screenBusy = false, screenNext = null;
+function pushScreenFrame(buf) {
+  screenNext = buf;
+  if (screenBusy) return;
+  screenBusy = true;
+  (async () => {
+    try {
+      while (screenNext) {
+        const b = screenNext;
+        screenNext = null;
+        await withTimeout(page().evaluate((x) => window.__trkScreen?.draw(x), b.toString("base64")), 5000).catch(() => {});
+      }
+    } finally { screenBusy = false; }
+  })();
+}
+pushScreenFrame.flush = async () => { for (let i = 0; i < 50 && (screenBusy || screenNext); i++) await new Promise((r) => setTimeout(r, 100)); };
 
 /**
  * One picture of the call's video (the other person, with my own small preview in its corner), as JPEG.
