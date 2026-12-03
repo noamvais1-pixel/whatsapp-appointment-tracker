@@ -162,7 +162,9 @@ export async function current() {
     raw.connectedAt = connectedAt.get(raw.id) || null;
   }
   if (raw && !raw.pending && Date.now() - shareNote.at < 12000) raw.shareNote = shareNote.text;
-  if (raw && !raw.pending && raw.connected && raw.cameraOn && !raw.sharing) cameraWasOn.add(raw.id);
+  if (raw && !raw.pending && raw.connected && raw.video && raw.cameraOn && !raw.sharing) cameraWasOn.add(raw.id);
+  // while sharing, my own preview stands in for the camera WhatsApp paused: the camera button turns it off
+  if (raw && !raw.pending) raw.selfPreview = !!(raw.sharing && cameraWasOn.has(raw.id) && !cameraTurnedOff.has(raw.id) && !raw.cameraProblem);
   if (!raw) { cameraWasOn.clear(); cameraTurnedOff.clear(); } // no call: forget the last call's camera choices
   const scr = screenRunning();
   if (scr && !shareStarting && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
@@ -338,9 +340,9 @@ export function selfFrame() {
       const c = await current().catch(() => null);
       // The preview-only camera may open only in a call where my camera really was on (seen sending to
       // the call, or switched on by me), and never after I turned it off or when the camera failed.
-      const allow = !!(c && !c.pending && c.connected && cameraWasOn.has(c.id) && !cameraTurnedOff.has(c.id) && !c.cameraProblem);
+      const allow = !!(c && !c.pending && c.connected && c.sharing && cameraWasOn.has(c.id) && !cameraTurnedOff.has(c.id) && !c.cameraProblem);
       const r = await withTimeout(page().evaluate((a) => window.__trkScreen?.self?.(a) || null, allow), 3000).catch(() => null);
-      if (r?.fromCall && c?.id) cameraWasOn.add(c.id);
+      if (r?.fromCall && c?.id && c.connected && c.cameraOn) cameraWasOn.add(c.id);
       lastSelf = { at: Date.now(), buf: r?.b64 ? Buffer.from(r.b64, "base64") : null };
       return lastSelf.buf;
     } finally { selfJob = null; }
@@ -356,7 +358,7 @@ export const sharedFrame = () => (screenRunning() ? lastShared : null);
 // (fewer pictures a second rather than a blurry picture).
 async function installScreenRelay(onPage = null) {
   const install = () => {
-    const V = 5;
+    const V = 6;
     if (window.__trkScreen?.v === V) return;
     const md = navigator.mediaDevices;
     const orig = window.__trkScreen?.orig || md.getDisplayMedia.bind(md);
@@ -377,12 +379,20 @@ async function installScreenRelay(onPage = null) {
     const usable = (st) => st && st.getVideoTracks().some((x) => x.readyState === "live" && x.enabled && !x.muted);
     T.self = (allowPreview) => {
       T.selfAskedAt = Date.now();
+      T.previewWanted = !!allowPreview;
       let src = usable(T.cam) ? T.cam : null;
       if (!src && allowPreview) {
         if (usable(T.preview)) src = T.preview;
-        else if (!T.previewOpening) {
+        else if (!T.previewOpening && Date.now() - (T.previewFailedAt || 0) > 5000) {
           T.previewOpening = true;
-          origUM({ video: true }).then((st) => { T.preview = st; }).catch(() => {}).finally(() => { T.previewOpening = false; });
+          origUM({ video: true })
+            .then((st) => {
+              // no longer wanted by the time the camera opened: close it straight away
+              if (!T.previewWanted || Date.now() - T.selfAskedAt > 3000) st.getTracks().forEach((x) => x.stop());
+              else T.preview = st;
+            })
+            .catch(() => { T.previewFailedAt = Date.now(); }) // camera busy or refused: wait a little before trying again
+            .finally(() => { T.previewOpening = false; });
         }
       }
       if (!allowPreview || src !== T.preview) T.stopPreview();

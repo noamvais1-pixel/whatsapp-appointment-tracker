@@ -1212,11 +1212,12 @@ function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL
   document.getElementById('cb-name').textContent=(c.video?'🎥 ':'📞 ')+(c.name||'שיחה');
   document.getElementById('cb-state').textContent=(c.shareNote?c.shareNote+' · ':'')+(c.cameraProblem&&!c.incoming?'המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ':'')+(c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…'));
   const B=(label,fn,cls,title)=>'<button class="'+(cls||'')+'" onclick="'+fn+'" title="'+(title||label)+'">'+label+'</button>';
-  const sig=[c.incoming,c.connected,c.muted,c.cameraOn,c.sharing,c.video,!!c.pending].join();
+  const cam=!!(c.cameraOn||c.selfPreview);
+  const sig=[c.incoming,c.connected,c.muted,cam,c.sharing,c.video,!!c.pending].join();
   const box=document.getElementById('cb-btns'); if(box.dataset.sig===sig) return; box.dataset.sig=sig;
   box.innerHTML=c.incoming?(B('📞 לענות',"callAct('accept',{video:false})",'ok')+(c.video?B('🎥 לענות עם וידאו',"callAct('accept',{video:true})",'ok'):'')+B('לדחות',"callAct('decline')",'end'))
     :(c.pending?'':B(c.muted?'🎙 להפעיל מיקרופון':'🔇 להשתיק',"callAct('mute',{on:"+!c.muted+"})",c.muted?'on':'')
-      +B(c.cameraOn?'📷 לכבות מצלמה':'📷 להפעיל מצלמה',"callAct('camera',{on:"+!c.cameraOn+"})",c.cameraOn?'on':'')
+      +B(cam?'📷 לכבות מצלמה':'📷 להפעיל מצלמה',"callAct('camera',{on:"+!cam+"})",cam?'on':'')
       +(c.sharing?B('🔁 להחליף מה משותף','openSharePicker()')+B('🖥 להפסיק שיתוף',"callAct('share',{on:false})",'on'):B('🖥 לשתף מסך','openSharePicker()')))
     +(c.incoming?'':B('לנתק',"callAct('end')",'end')); }
 // screen sharing: choose the whole screen or one window, like in Google Meet
@@ -1237,7 +1238,7 @@ async function videoLoop(){ if(vidOn) return; vidOn=true; const box=document.get
   while(true){ const c=CALL&&CALL.call; if(!c||!c.connected||!(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) break;
     const a=await showPic('/api/call/frame',document.getElementById('cbimg'),peer,'p'); if(!a) peer.hidden=true;
     const b=c.sharing&&await showPic('/api/call/shared',document.getElementById('cbsimg'),shr,'s'); if(!b) shr.hidden=true;
-    const m=(c.video||c.cameraOn||c.sharing)&&await showPic('/api/call/self',document.getElementById('cbmimg'),me,'m'); if(!m) me.hidden=true;
+    const m=(c.cameraOn||c.selfPreview)&&await showPic('/api/call/self',document.getElementById('cbmimg'),me,'m'); if(!m) me.hidden=true;
     const n=[peer,me,shr].filter(f=>!f.hidden).length; box.style.setProperty('--n',n); box.classList.toggle('two',n>1); box.hidden=!n;
     await new Promise(ok=>setTimeout(ok,90)); }
   box.hidden=true; peer.hidden=true; shr.hidden=true; me.hidden=true; vidOn=false; }
