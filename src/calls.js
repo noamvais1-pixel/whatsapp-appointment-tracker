@@ -160,7 +160,7 @@ export async function current() {
     raw.connectedAt = connectedAt.get(raw.id) || null;
   }
   const scr = screenRunning();
-  if (scr && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
+  if (scr && !shareStarting && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
   stateCache = { at: Date.now(), value: raw };
   return raw;
 }
@@ -254,7 +254,12 @@ export async function camera(on) {
  * Headless Chrome has no screen to capture, so WhatsApp's request for the screen is answered with a canvas
  * on its page, and the tracker paints the Mac's screen pictures (screen.js) into that canvas.
  */
+let shareStarting = false;
 export async function share(on) {
+  if (on) shareStarting = true;
+  try { return await shareInner(on); } finally { if (on) shareStarting = false; }
+}
+async function shareInner(on) {
   if (on) {
     await installScreenRelay();
     try {

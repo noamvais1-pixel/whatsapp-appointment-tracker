@@ -55,6 +55,7 @@ export function startScreen(onFrame) {
         "-framerate", "10", "-i", `${dev}:none`, "-vf", "scale='min(1600,iw)':-2", "-f", "mjpeg", "-q:v", "5", "pipe:1"],
         { stdio: ["ignore", "pipe", "pipe"] });
       j.stopFns.push(() => ff.kill("SIGKILL"));
+      ff.on("error", () => { if (!j.stopped && !j.frames) { ff.removeAllListeners("exit"); useScreencapture(); } });
       let buf = Buffer.alloc(0);
       ff.stdout.on("data", (d) => {
         buf = Buffer.concat([buf, d]);
