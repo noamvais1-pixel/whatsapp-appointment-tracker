@@ -36,7 +36,7 @@ export async function setUpCalls(client) {
     console.warn("[call] could not turn message sounds off:", String(e.message).slice(0, 100));
   }
   helper().catch(() => {}); // build the screen-sharing helper ahead of the first share
-  installScreenRelay().catch(() => {}); // see my own camera in calls, and share the screen
+  installScreenRelay(client.pupPage).catch((e) => console.warn("[call] could not prepare the camera/screen helper:", String(e.message).slice(0, 100)));
   if (client.__callsHooked) return;
   client.__callsHooked = true;
   client.on("incoming_call", (call) => {
@@ -348,8 +348,8 @@ export const sharedFrame = () => (screenRunning() ? lastShared : null);
 // The canvas WhatsApp gets instead of the screen. Installed once per page (again after a page reload or
 // when this code changes: v). Its track is marked "detail" so WhatsApp's encoder keeps text sharp
 // (fewer pictures a second rather than a blurry picture).
-async function installScreenRelay() {
-  await run(() => {
+async function installScreenRelay(onPage = null) {
+  const install = () => {
     const V = 4;
     if (window.__trkScreen?.v === V) return;
     const md = navigator.mediaDevices;
@@ -418,7 +418,8 @@ async function installScreenRelay() {
       ctx.drawImage(bmp, 0, 0, w, h);
       bmp.close();
     };
-  });
+  };
+  await (onPage ? withTimeout(onPage.evaluate(install), 20000) : run(install));
 }
 
 // Paint the newest picture into the page; pictures that arrive while one is being painted replace each
