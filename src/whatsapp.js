@@ -92,6 +92,12 @@ function messageText(msg) {
   if (msg.type === "vcard") return contactText([msg.body]);
   if (msg.type === "call_log") return callText(msg);
   if (msg.type === "multi_vcard") return contactText((msg._data?.vcardList || []).map((v) => v.vcard).concat(msg.vCards || []));
+  // An invitation to join a WhatsApp group (a card with the group's name and a "join" button on the phone)
+  if (msg.type === "groups_v4_invite") {
+    const name = String(msg._data?.inviteGrpName || msg.inviteV4?.groupName || "").trim();
+    const note = String(msg._data?.comment || "").replace(/[\u200e\u200f]/g, "").trim();
+    return tr("[הזמנה לקבוצה", "[Group invitation") + (name ? `: ${name}` : "") + "]" + (note ? ` ${note}` : "");
+  }
   return null; // reactions, call logs, etc.
 }
 // A WhatsApp call, as a line in the chat: "📞 Voice call · missed", "🎥 Video call · 3:12"
