@@ -75,6 +75,20 @@ async function checkWatched() {
   }
   if (!watched.size) { clearInterval(watchTimer); watchTimer = null; }
 }
+/**
+ * A call line just arrived in a chat. When WhatsApp has calling off for this account (phone 1), the tracker is
+ * never told while a call rings, only afterwards by this line: so a missed call is announced here.
+ * (When calling is on, the watcher above announces it, from the same result.)
+ */
+const announced = new Set();
+export function callLineArrived(msg, rec) {
+  if (msg.fromMe || !/miss/i.test(String(msg._data?.callOutcome || ""))) return;
+  if ([...watched.values()].some((w) => w.chatId === rec.chatId) || announced.has(rec.id)) return;
+  if (Date.now() / 1000 - (rec.ts || 0) > 30 * 60) return; // an old call read during a catch-up is not news
+  announced.add(rec.id);
+  notify(tr("שיחה שלא נענתה", "Missed call"), `${rec.chatName} · ${msg._data?.isVideoCall ? tr("שיחת וידאו", "video call") : tr("שיחה קולית", "voice call")}`);
+}
+
 async function refreshCallLines(chatId, maybeMissed = null) {
   try {
     const client = getClient();
@@ -84,7 +98,7 @@ async function refreshCallLines(chatId, maybeMissed = null) {
     for (const m of calls) { const rec = toRecord(m, chat); if (rec) storeRecord(rec, 1); }
     const last = calls[calls.length - 1];
     if (maybeMissed && last && !last.fromMe && last.timestamp * 1000 >= maybeMissed.since - 60_000 && /miss/i.test(String(last._data?.callOutcome || "")))
-      notify(tr("שיחה שלא נענתה", "Missed call"), `${chatTitle(chatId)} · ${maybeMissed.video ? tr("שיחת וידאו", "video call") : tr("שיחה קולית", "voice call")}`);
+      announced.has(last.id._serialized) || (announced.add(last.id._serialized), notify(tr("שיחה שלא נענתה", "Missed call"), `${chatTitle(chatId)} · ${maybeMissed.video ? tr("שיחת וידאו", "video call") : tr("שיחה קולית", "voice call")}`));
   } catch (e) {
     console.warn("[call] could not refresh the call line:", String(e.message).slice(0, 100));
   }
@@ -114,16 +128,28 @@ export async function current() {
     const st = typeof a.getState === "function" ? a.getState() : null;
     const name = Object.getOwnPropertyNames(E).find((k) => E[k] === st) || String(st);
     const jid = (w) => (w == null ? null : w._serialized || (typeof w.toString === "function" ? w.toString() : String(w)));
-    let sharing = false;
+    // WhatsApp's own "Camera isn't working" box would cover the video picture: close it, and tell the dashboard instead
+    let cameraProblem = false;
+    for (const d of document.querySelectorAll('[role="dialog"]')) {
+      if (!/camera|מצלמה/i.test(d.textContent || "")) continue;
+      cameraProblem = true;
+      const btns = [...d.querySelectorAll("button")];
+      (btns.find((x) => /^(ok|אישור)$/i.test((x.textContent || "").trim())) || btns[btns.length - 1])?.click();
+    }
+    let sharing = false, peerVideo = !!a.isVideo, peerSharing = false;
     try { sharing = !!a.isSelfScreenSharing(); } catch {}
+    try { peerVideo = !!a.shouldShowPeerVideo(); } catch {}
+    try { peerSharing = !!a.isAnyPeerScreenSharing(); } catch {}
     return {
       id: a.id, peer: jid(a.peerJid), group: jid(a.groupJid), video: !!a.isVideo, outgoing: !!a.outgoing,
       state: name, connected: !!C.isInConnectedCall, everConnected: !!a.wasEverConnected,
       muted: !!a.selfMicMuted, cameraOn: a.selfVideoState != null && String(a.selfVideoState) !== "0" && !/stop|off|disabled/i.test(String(a.selfVideoState)),
-      sharing, offerTime: a.offerTime || null,
+      sharing, peerVideo, peerSharing, cameraProblem, offerTime: a.offerTime || null,
     };
   });
+  if (raw?.cameraProblem) cameraProblemSeen = Date.now();
   if (raw && !raw.pending) {
+    raw.cameraProblem = Date.now() - cameraProblemSeen < 5 * 60_000;
     const chatId = raw.group || raw.peer;
     raw.chatId = chatId;
     raw.name = chatId ? chatTitle(chatId) : "";
@@ -136,6 +162,7 @@ export async function current() {
   return raw;
 }
 const connectedAt = new Map();
+let cameraProblemSeen = 0;
 const markHandled = () => { for (const w of watched.values()) if (w.incoming) w.handled = true; };
 const fresh = () => (stateCache.at = 0);
 
@@ -227,6 +254,30 @@ export async function share(on) {
   }, !!on);
   fresh();
   return status;
+}
+
+/**
+ * One picture of the call's video (the other person, with my own small preview in its corner), as JPEG.
+ * WhatsApp draws a call's video into a canvas on its hidden page; the dashboard shows it by asking for
+ * a fresh picture several times a second. null when no video is on screen.
+ */
+let frameJob = null, lastFrame = { at: 0, buf: null };
+export function frame() {
+  if (Date.now() - lastFrame.at < 80) return Promise.resolve(lastFrame.buf);
+  frameJob ??= (async () => {
+    try {
+      const p = page();
+      const r = await withTimeout(p.evaluate(() => {
+        const c = document.querySelector("canvas.waweb-canvas-voipui");
+        const b = c && c.getBoundingClientRect();
+        return b && b.width > 30 && b.height > 30 ? { x: b.x, y: b.y, width: b.width, height: b.height } : null;
+      }), 4000);
+      const buf = r ? await withTimeout(p.screenshot({ type: "jpeg", quality: 72, clip: { ...r, scale: 2 } }), 4000) : null;
+      lastFrame = { at: Date.now(), buf };
+      return buf;
+    } finally { frameJob = null; }
+  })();
+  return frameJob;
 }
 
 /** Fallback when WhatsApp has calling off for this account: open the chat in the WhatsApp Mac app. */

@@ -280,5 +280,7 @@
   ["📷 להפעיל מצלמה", "📷 Camera on"],
   ["🖥 להפסיק שיתוף", "🖥 Stop sharing"],
   ["🖥 לשתף מסך", "🖥 Share screen"],
-  ["לנתק", "Hang up"]
+  ["לנתק", "Hang up"],
+  ["הווידאו של השיחה", "The call’s video"],
+  ["המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ", "The Mac’s camera gives no picture (it needs the Mac’s camera permission) · "]
 ]

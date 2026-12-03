@@ -507,6 +507,7 @@ function createClient({ onReady } = {}) {
       state.health.lastMessageAt = Date.now();
       if (rec && storeRecord(rec)) {
         console.log(`[msg] ${rec.chatName} / ${rec.sender}: ${rec.body.slice(0, 80)}`);
+        if (rec.isCall) import("./calls.js").then((c) => c.callLineArrived(msg, rec)).catch(() => {});
         if (!rec.fromMe && store.closeNoReply(rec.chatId)) console.log(`  x [done] ${rec.chatName} replied - reminder closed`);
       }
     } catch (e) {

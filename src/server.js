@@ -333,6 +333,13 @@ export function startServer(getClient) {
     try { const c = await calls(); res.json({ available: await c.available(), call: await c.current() }); }
     catch (e) { res.json({ available: false, call: null, error: String(e.message).slice(0, 120) }); }
   });
+  app.get("/api/call/frame", async (req, res) => {
+    try {
+      const buf = await (await calls()).frame();
+      if (!buf) return res.status(204).end();
+      res.set("Cache-Control", "no-store").type("image/jpeg").send(buf);
+    } catch { res.status(204).end(); }
+  });
   app.post("/api/call/start", callRoute((c, b) => c.start(String(b.chatId || ""), !!b.video)));
   app.post("/api/call/end", callRoute((c) => c.end()));
   app.post("/api/call/accept", callRoute((c, b) => c.accept(!!b.video)));
@@ -707,6 +714,7 @@ const PAGE = /* html */ `<!doctype html>
 #panel.stview .compose,#panel.stview #replybar{display:none!important}
 #panel.stview .ph .pc,body.chats #panel.stview .ph button.pc{display:none}
 #callbar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:22px;background:rgba(20,120,70,.92);color:#fff;box-shadow:0 8px 30px rgba(0,0,0,.25);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+#cbvideo{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:59;width:min(640px,calc(100vw - 32px));border-radius:18px;overflow:hidden;background:#000;box-shadow:0 10px 40px rgba(0,0,0,.35)}#cbvideo[hidden]{display:none}#cbvideo img{display:block;width:100%;height:auto;min-height:120px}
 #callbar[hidden]{display:none}#callbar.ring{background:rgba(30,90,200,.94)}
 #callbar .cb-who{display:flex;flex-direction:column;line-height:1.3}#callbar .cb-who b{font-size:15px}#callbar .cb-who span{font-size:13px;opacity:.9;font-variant-numeric:tabular-nums}
 #callbar .cb-btns{display:flex;gap:8px;flex-wrap:wrap}#callbar button{border:0;border-radius:999px;padding:8px 14px;min-height:38px;font:inherit;font-size:14px;cursor:pointer;background:rgba(255,255,255,.2);color:#fff}
@@ -734,7 +742,7 @@ body.chats #panel .ph button.pst,.ph .pst{display:inline-block;white-space:nowra
 </div>
 <div id="chatsview"><div class="clist"><div class="csrow"><input id="csearch" type="search" aria-label="חיפוש צ'אט" spellcheck="false" autocorrect="off" placeholder="חיפוש צ'אט או מספר טלפון…" oninput="renderChats()"><button class="newchat" title="צ'אט חדש לפי מספר טלפון" onclick="newChatPrompt()">＋ מספר</button></div><div class="cl" id="clist"></div></div><div id="cslot" class="cempty">בוחרים צ'אט מהרשימה</div></div>
 </main>
-<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div>
+<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div><div id="cbvideo" hidden><img id="cbimg" alt="הווידאו של השיחה"></div>
 <div id="panel"><div class="ph"><b id="pname"><span id="pname-t"></span><span class="pn" id="pphone"></span></b><span id="pstatus" class="stat"></span><button class="pst pc" onclick="callStart(false)" title="שיחה קולית" aria-label="שיחה קולית">📞</button><button class="pst pc" onclick="callStart(true)" title="שיחת וידאו" aria-label="שיחת וידאו">🎥</button><button id="pst" class="pst" hidden onclick="toggleStatuses()">📢 סטטוסים</button><button onclick="closeChat()">סגירה</button></div>
 <div class="msgs" id="pmsgs"></div><div class="sent" id="psent" role="status"></div>
 <div class="selbar" id="pselbar" hidden><span class="nm" id="pseln"></span><button class="primary" onclick="fwdSelected()">↪️ העברה</button><button onclick="endSelect()">ביטול</button></div><div class="replybar" id="preply" hidden></div><div class="attach" id="pattach" hidden></div>
@@ -1183,7 +1191,7 @@ function mmss(ms){ const t=Math.max(0,Math.floor(ms/1000)); return Math.floor(t/
 function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL.call; if(!c){ bar.hidden=true; return; }
   bar.hidden=false; bar.classList.toggle('ring',!!c.incoming);
   document.getElementById('cb-name').textContent=(c.video?'🎥 ':'📞 ')+(c.name||'שיחה');
-  document.getElementById('cb-state').textContent=c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…');
+  document.getElementById('cb-state').textContent=(c.cameraProblem&&!c.incoming?'המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ':'')+(c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…'));
   const B=(label,fn,cls,title)=>'<button class="'+(cls||'')+'" onclick="'+fn+'" title="'+(title||label)+'">'+label+'</button>';
   const sig=[c.incoming,c.connected,c.muted,c.cameraOn,c.sharing,c.video,!!c.pending].join();
   const box=document.getElementById('cb-btns'); if(box.dataset.sig===sig) return; box.dataset.sig=sig;
@@ -1192,7 +1200,14 @@ function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL
       +B(c.cameraOn?'📷 לכבות מצלמה':'📷 להפעיל מצלמה',"callAct('camera',{on:"+!c.cameraOn+"})",c.cameraOn?'on':'')
       +B(c.sharing?'🖥 להפסיק שיתוף':'🖥 לשתף מסך',"callAct('share',{on:"+!c.sharing+"})",c.sharing?'on':''))
     +(c.incoming?'':B('לנתק',"callAct('end')",'end')); }
-async function pollCall(){ try{ CALL=await (await fetch('/api/call')).json(); }catch{ CALL=null; } paintCall(); }
+// the call's video: a fresh picture from the tracker several times a second, while a video call is connected
+let vidOn=false, vidUrl=null;
+async function videoLoop(){ if(vidOn) return; vidOn=true; const img=document.getElementById('cbimg'), box=document.getElementById('cbvideo');
+  while(true){ const c=CALL&&CALL.call; if(!c||!c.connected||!(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) break;
+    try{ const r=await fetch('/api/call/frame',{cache:'no-store'}); if(r.status===200){ const u=URL.createObjectURL(await r.blob()); await new Promise(ok=>{ img.onload=img.onerror=ok; img.src=u; }); if(vidUrl) URL.revokeObjectURL(vidUrl); vidUrl=u; box.hidden=false; } }catch{}
+    await new Promise(ok=>setTimeout(ok,90)); }
+  box.hidden=true; vidOn=false; }
+async function pollCall(){ try{ CALL=await (await fetch('/api/call')).json(); }catch{ CALL=null; } paintCall(); const c=CALL&&CALL.call; if(c&&c.connected&&(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) videoLoop(); }
 pollCall(); setInterval(pollCall,1500);
 load(); setInterval(load,10000); loadAccounts(); setInterval(loadAccounts,30000);
 </script></body></html>`;
