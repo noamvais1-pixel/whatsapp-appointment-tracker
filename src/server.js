@@ -322,6 +322,25 @@ export function startServer(getClient) {
     catch (e) { res.status(e.code || 500).json({ error: String(e.message).slice(0, 200) }); }
   });
 
+  // Calls through the tracker (see calls.js). GET /api/call is polled by the page for the call bar.
+  const calls = () => import("./calls.js");
+  const callRoute = (fn) => async (req, res) => {
+    try { res.json((await fn(await calls(), req.body || {})) || { ok: true }); }
+    catch (e) { res.status(500).json({ error: String(e.message).slice(0, 200) }); }
+  };
+  app.get("/api/call", async (req, res) => {
+    if (state.status !== "ready") return res.json({ available: false, call: null });
+    try { const c = await calls(); res.json({ available: await c.available(), call: await c.current() }); }
+    catch (e) { res.json({ available: false, call: null, error: String(e.message).slice(0, 120) }); }
+  });
+  app.post("/api/call/start", callRoute((c, b) => c.start(String(b.chatId || ""), !!b.video)));
+  app.post("/api/call/end", callRoute((c) => c.end()));
+  app.post("/api/call/accept", callRoute((c, b) => c.accept(!!b.video)));
+  app.post("/api/call/decline", callRoute((c) => c.decline()));
+  app.post("/api/call/mute", callRoute(async (c, b) => ({ status: await c.mute(!!b.on) })));
+  app.post("/api/call/camera", callRoute(async (c, b) => ({ status: await c.camera(!!b.on) })));
+  app.post("/api/call/share", callRoute(async (c, b) => ({ status: await c.share(!!b.on) })));
+
   // Forward a message to up to 5 chats at once (WhatsApp's own limit). Body: { to: [chatId, ...] }
   app.get("/api/messages/:id/info", async (req, res) => {
     try { res.json(await messageInfo(req.params.id)); } catch (e) { res.status(e.code || 500).json({ error: String(e.message).slice(0, 200) }); }
@@ -686,6 +705,12 @@ const PAGE = /* html */ `<!doctype html>
   @media (forced-colors: active){ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid CanvasText;outline-offset:2px} }
   [role="button"]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #panel.stview .compose,#panel.stview #replybar{display:none!important}
+#panel.stview .ph .pc,body.chats #panel.stview .ph button.pc{display:none}
+#callbar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:22px;background:rgba(20,120,70,.92);color:#fff;box-shadow:0 8px 30px rgba(0,0,0,.25);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+#callbar[hidden]{display:none}#callbar.ring{background:rgba(30,90,200,.94)}
+#callbar .cb-who{display:flex;flex-direction:column;line-height:1.3}#callbar .cb-who b{font-size:15px}#callbar .cb-who span{font-size:13px;opacity:.9;font-variant-numeric:tabular-nums}
+#callbar .cb-btns{display:flex;gap:8px;flex-wrap:wrap}#callbar button{border:0;border-radius:999px;padding:8px 14px;min-height:38px;font:inherit;font-size:14px;cursor:pointer;background:rgba(255,255,255,.2);color:#fff}
+#callbar button:hover{background:rgba(255,255,255,.32)}#callbar button.on{background:#fff;color:#14532d}#callbar button.end{background:#dc2626}#callbar button.end:hover{background:#b91c1c}#callbar button.ok{background:#16a34a}
 body.chats #panel .ph button.pst,.ph .pst{display:inline-block;white-space:nowrap}.ph .pst[hidden],body.chats #panel .ph button.pst[hidden]{display:none}.ph .pst{font-weight:400}.ph .pst.new{font-weight:800}.b.unseen .tx,.b.unseen .t{font-weight:800}
 </style></head><body>
 <header><h1>פגישות ומעקבים</h1><div id="accts" class="accts" role="group" aria-label="החלפה בין טלפונים" hidden></div><span id="status" class="pill">…</span><span id="bf" class="stat"></span><span class="grow"></span>
@@ -709,7 +734,8 @@ body.chats #panel .ph button.pst,.ph .pst{display:inline-block;white-space:nowra
 </div>
 <div id="chatsview"><div class="clist"><div class="csrow"><input id="csearch" type="search" aria-label="חיפוש צ'אט" spellcheck="false" autocorrect="off" placeholder="חיפוש צ'אט או מספר טלפון…" oninput="renderChats()"><button class="newchat" title="צ'אט חדש לפי מספר טלפון" onclick="newChatPrompt()">＋ מספר</button></div><div class="cl" id="clist"></div></div><div id="cslot" class="cempty">בוחרים צ'אט מהרשימה</div></div>
 </main>
-<div id="panel"><div class="ph"><b id="pname"><span id="pname-t"></span><span class="pn" id="pphone"></span></b><span id="pstatus" class="stat"></span><button id="pst" class="pst" hidden onclick="toggleStatuses()">📢 סטטוסים</button><button onclick="closeChat()">סגירה</button></div>
+<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div>
+<div id="panel"><div class="ph"><b id="pname"><span id="pname-t"></span><span class="pn" id="pphone"></span></b><span id="pstatus" class="stat"></span><button class="pst pc" onclick="callStart(false)" title="שיחה קולית" aria-label="שיחה קולית">📞</button><button class="pst pc" onclick="callStart(true)" title="שיחת וידאו" aria-label="שיחת וידאו">🎥</button><button id="pst" class="pst" hidden onclick="toggleStatuses()">📢 סטטוסים</button><button onclick="closeChat()">סגירה</button></div>
 <div class="msgs" id="pmsgs"></div><div class="sent" id="psent" role="status"></div>
 <div class="selbar" id="pselbar" hidden><span class="nm" id="pseln"></span><button class="primary" onclick="fwdSelected()">↪️ העברה</button><button onclick="endSelect()">ביטול</button></div><div class="replybar" id="preply" hidden></div><div class="attach" id="pattach" hidden></div>
 <div class="spell" id="pspell" hidden></div>
@@ -1146,5 +1172,27 @@ async function loadAccounts(){ let a; try{ a=await (await fetch('/api/accounts')
   box.hidden=false;
   box.innerHTML=a.map(x=>'<button class="'+(x.current?'on':'')+'" '+(x.current?'aria-current="true"':'onclick="goAcct('+x.port+')"')+' title="'+esc(x.status==='ready'?(x.me||''):x.status==='off'?'לא פועל כרגע':'לא מחובר עדיין')+'">📱 '+esc(x.name)+(x.status==='ready'?'':' <span class="muted">'+(x.status==='off'?'(כבוי)':'(לא מחובר)')+'</span>')+'</button>').join(''); }
 function goAcct(port){ location.href=location.protocol+'//'+location.hostname+':'+port+'/'; }
+// Calls: the 📞/🎥 buttons in a chat start a WhatsApp call through the tracker; the bar at the top shows it.
+let CALL=null, callBusy=false;
+async function callPost(what,body){ const r=await fetch('/api/call/'+what,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body||{})}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||r.status); pollCall(); return j; }
+async function callStart(video){ if(!cur||cur.statuses) return; if(CALL&&CALL.call){ alert('כבר יש שיחה פעילה.'); return; }
+  try{ const j=await callPost('start',{chatId:cur.chatId,video}); if(j.fallback) alert('בחשבון הזה וואטסאפ עוד לא הפעיל שיחות דרך התוכנה, אז פתחתי את הצ\\'אט באפליקציית WhatsApp במק. לוחצים שם על '+(video?'🎥':'📞')+' כדי להתקשר.'); }
+  catch(e){ alert('השיחה לא התחילה: '+(e.message||'')); } }
+async function callAct(what,body){ if(callBusy) return; callBusy=true; try{ const j=await callPost(what,body); if(j&&j.status&&j.status!==0&&what==='share') alert('שיתוף המסך לא התחיל (קוד '+j.status+').'); }catch(e){ alert('הפעולה לא הצליחה: '+(e.message||'')); } finally{ callBusy=false; } }
+function mmss(ms){ const t=Math.max(0,Math.floor(ms/1000)); return Math.floor(t/60)+':'+String(t%60).padStart(2,'0'); }
+function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL.call; if(!c){ bar.hidden=true; return; }
+  bar.hidden=false; bar.classList.toggle('ring',!!c.incoming);
+  document.getElementById('cb-name').textContent=(c.video?'🎥 ':'📞 ')+(c.name||'שיחה');
+  document.getElementById('cb-state').textContent=c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…');
+  const B=(label,fn,cls,title)=>'<button class="'+(cls||'')+'" onclick="'+fn+'" title="'+(title||label)+'">'+label+'</button>';
+  const sig=[c.incoming,c.connected,c.muted,c.cameraOn,c.sharing,c.video,!!c.pending].join();
+  const box=document.getElementById('cb-btns'); if(box.dataset.sig===sig) return; box.dataset.sig=sig;
+  box.innerHTML=c.incoming?(B('📞 לענות',"callAct('accept',{video:false})",'ok')+(c.video?B('🎥 לענות עם וידאו',"callAct('accept',{video:true})",'ok'):'')+B('לדחות',"callAct('decline')",'end'))
+    :(c.pending?'':B(c.muted?'🎙 להפעיל מיקרופון':'🔇 להשתיק',"callAct('mute',{on:"+!c.muted+"})",c.muted?'on':'')
+      +B(c.cameraOn?'📷 לכבות מצלמה':'📷 להפעיל מצלמה',"callAct('camera',{on:"+!c.cameraOn+"})",c.cameraOn?'on':'')
+      +B(c.sharing?'🖥 להפסיק שיתוף':'🖥 לשתף מסך',"callAct('share',{on:"+!c.sharing+"})",c.sharing?'on':''))
+    +(c.incoming?'':B('לנתק',"callAct('end')",'end')); }
+async function pollCall(){ try{ CALL=await (await fetch('/api/call')).json(); }catch{ CALL=null; } paintCall(); }
+pollCall(); setInterval(pollCall,1500);
 load(); setInterval(load,10000); loadAccounts(); setInterval(loadAccounts,30000);
 </script></body></html>`;

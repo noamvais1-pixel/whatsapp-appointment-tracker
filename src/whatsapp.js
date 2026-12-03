@@ -90,9 +90,28 @@ function messageText(msg) {
   if (msg.type === "sticker") return "[סטיקר]";
   if (msg.type === "location") return "[shared a location]";
   if (msg.type === "vcard") return contactText([msg.body]);
+  if (msg.type === "call_log") return callText(msg);
   if (msg.type === "multi_vcard") return contactText((msg._data?.vcardList || []).map((v) => v.vcard).concat(msg.vCards || []));
   return null; // reactions, call logs, etc.
 }
+// A WhatsApp call, as a line in the chat: "📞 Voice call · missed", "🎥 Video call · 3:12"
+export function callText(msg) {
+  const d = msg._data || {};
+  const video = !!d.isVideoCall;
+  const kind = video ? tr("🎥 שיחת וידאו", "🎥 Video call") : tr("📞 שיחה קולית", "📞 Voice call");
+  const secs = Number(d.callDuration) || 0;
+  const outcome = String(d.callOutcome || "");
+  let how;
+  if (secs > 0) how = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  else if (/reject|declin/i.test(outcome)) how = msg.fromMe ? tr("לא נענתה", "not answered") : tr("נדחתה", "declined");
+  else if (/miss|unanswer|timeout|cancel/i.test(outcome) || !outcome) how = msg.fromMe ? tr("לא נענתה", "not answered") : tr("לא נענתה (שיחה שפספסת)", "missed");
+  else if (/busy/i.test(outcome)) how = tr("קו תפוס", "busy");
+  else if (/accept|connect/i.test(outcome)) how = tr("נענתה", "answered");
+  else how = outcome;
+  return `${kind}${msg.fromMe ? tr(" יוצאת", " (outgoing)") : ""} · ${how}`;
+}
+const isMissedCall = (msg) => msg.type === "call_log" && !msg.fromMe && !(Number(msg._data?.callDuration) > 0) && !/accept|connect/i.test(String(msg._data?.callOutcome || ""));
+
 // A shared contact card (vCard): "[איש קשר] Name · +972 50-123-4567", one line per contact
 function parseVcard(v) {
   const lines = String(v || "").replace(/\r/g, "").split("\n");
@@ -124,7 +143,8 @@ function quoteOf(msg) {
 }
 /** Save a message record plus its preview thumbnail (if any). Returns true when the message is new. */
 export function storeRecord(rec, processed = 0) {
-  const isNew = store.saveMessage(rec, processed);
+  // a call line is shown in the chat but needs no appointment analysis (saves Gemini quota)
+  const isNew = store.saveMessage(rec, rec.isCall ? 1 : processed);
   if (rec.thumb || (isNew && rec.mediaType)) {
     import("./media.js").then((m) => {
       if (rec.thumb) m.rememberThumb(rec); // shown until the full picture arrives
@@ -152,6 +172,7 @@ export function toRecord(msg, chat) {
     mediaType: mediaKind(msg),
     ack: msg.fromMe ? msg.ack ?? null : null,
     quote: quoteOf(msg),
+    isCall: msg.type === "call_log",
     // for images/videos WhatsApp ships a tiny base64 JPEG preview in the raw body
     thumb: ["image", "video"].includes(msg.type) && typeof msg._data?.body === "string" && msg._data.body.length > 200 && !/\s/.test(msg._data.body) ? msg._data.body : null,
   };
@@ -358,7 +379,10 @@ function createClient({ onReady } = {}) {
       executablePath: config.chromePath,
       // Right after waking from deep sleep Chrome can take well over the default 30 s to start.
       timeout: 120000,
-      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+      // Calls: the hidden browser plays the call's sound on the Mac and uses the Mac's microphone
+      // (puppeteer mutes it by default, and there is no one to click "allow" on its microphone prompt).
+      ignoreDefaultArgs: ["--mute-audio"],
+      args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream"],
     },
   });
 
@@ -402,6 +426,7 @@ function createClient({ onReady } = {}) {
     heartbeat().catch(() => {}); // prove the link is alive right away so the status line is honest from the start
     await runBackfill();
     await markDeletedOnPage();
+    import("./calls.js").then((c) => c.setUpCalls(client)).catch((e) => console.warn("[call] setup:", e.message));
     onReady?.(client);
     setTimeout(() => repairMissedOnce(), 30_000); // in the background, after startup has settled
     processPending().catch((e) => console.error("[process]", e.message)); // analyse whatever the read found, in the background
@@ -482,6 +507,7 @@ function createClient({ onReady } = {}) {
       state.health.lastMessageAt = Date.now();
       if (rec && storeRecord(rec)) {
         console.log(`[msg] ${rec.chatName} / ${rec.sender}: ${rec.body.slice(0, 80)}`);
+        if (isMissedCall(msg)) notify(tr("שיחה שלא נענתה", "Missed call"), `${rec.chatName} · ${rec.body}`);
         if (!rec.fromMe && store.closeNoReply(rec.chatId)) console.log(`  x [done] ${rec.chatName} replied - reminder closed`);
       }
     } catch (e) {
@@ -661,6 +687,11 @@ async function chatExtras() {
 }
 
 let chatListCache = { at: 0, list: [] };
+/** A chat's name as the dashboard shows it (for the call bar and call notifications). */
+export const chatTitle = (chatId) => {
+  const known = contactName(chatId, chatListCache.list.find((c) => c.id === chatId)?.name || "");
+  return known || phoneFor(chatId) || String(chatId).split("@")[0];
+};
 /** Chat list for the dashboard (live from WhatsApp when linked, else from stored messages). */
 export async function listChats() {
   if (current && state.status === "ready") {
