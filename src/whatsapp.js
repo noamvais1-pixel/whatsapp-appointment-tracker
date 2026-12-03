@@ -105,12 +105,12 @@ export function callText(msg) {
   if (secs > 0) how = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   else if (/reject|declin/i.test(outcome)) how = msg.fromMe ? tr("לא נענתה", "not answered") : tr("נדחתה", "declined");
   else if (/miss|unanswer|timeout|cancel/i.test(outcome) || !outcome) how = msg.fromMe ? tr("לא נענתה", "not answered") : tr("לא נענתה (שיחה שפספסת)", "missed");
+  else if (/ongoing|progress|ringing|connecting/i.test(outcome)) how = tr("מתקיימת עכשיו", "in progress");
   else if (/busy/i.test(outcome)) how = tr("קו תפוס", "busy");
   else if (/accept|connect/i.test(outcome)) how = tr("נענתה", "answered");
   else how = outcome;
   return `${kind}${msg.fromMe ? tr(" יוצאת", " (outgoing)") : ""} · ${how}`;
 }
-const isMissedCall = (msg) => msg.type === "call_log" && !msg.fromMe && !(Number(msg._data?.callDuration) > 0) && !/accept|connect/i.test(String(msg._data?.callOutcome || ""));
 
 // A shared contact card (vCard): "[איש קשר] Name · +972 50-123-4567", one line per contact
 function parseVcard(v) {
@@ -507,7 +507,6 @@ function createClient({ onReady } = {}) {
       state.health.lastMessageAt = Date.now();
       if (rec && storeRecord(rec)) {
         console.log(`[msg] ${rec.chatName} / ${rec.sender}: ${rec.body.slice(0, 80)}`);
-        if (isMissedCall(msg)) notify(tr("שיחה שלא נענתה", "Missed call"), `${rec.chatName} · ${rec.body}`);
         if (!rec.fromMe && store.closeNoReply(rec.chatId)) console.log(`  x [done] ${rec.chatName} replied - reminder closed`);
       }
     } catch (e) {

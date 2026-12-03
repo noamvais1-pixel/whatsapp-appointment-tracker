@@ -4,7 +4,7 @@
 // browser: the call's sound plays on the Mac's speakers and the Mac's microphone is used.
 // When calling is off for the account, the call button opens the chat in the WhatsApp Mac app instead.
 import { execFile } from "node:child_process";
-import { getClient, state, chatTitle } from "./whatsapp.js";
+import { getClient, state, chatTitle, toRecord, storeRecord } from "./whatsapp.js";
 import * as store from "./db.js";
 import { notify } from "./notify.js";
 import { tr } from "./i18n.js";
@@ -41,9 +41,53 @@ export async function setUpCalls(client) {
     const name = chatTitle(String(call.from || ""));
     console.log(`[call] incoming ${call.isVideo ? "video" : "voice"} call from ${name}`);
     notify(call.isVideo ? tr("שיחת וידאו נכנסת", "Incoming video call") : tr("שיחה נכנסת", "Incoming call"), `${name} · ${tr("אפשר לענות מהלוח", "Answer from the dashboard")}`);
+    watch({ id: call.id, chatId: String(call.from || ""), incoming: true, video: !!call.isVideo });
   });
   const on = await available().catch(() => false);
   console.log(`[call] WhatsApp calling for this account: ${on ? "on - calls go through the tracker" : "off - the call button opens the WhatsApp app"}`);
+}
+
+// Follow a call until it ends: then refresh that chat's call line ("in progress" -> "3:12" / "missed"),
+// and for an incoming call nobody answered, send a "missed call" notification.
+const watched = new Map();
+function watch(w) {
+  if (!w.id || watched.has(w.id)) return;
+  watched.set(w.id, { ...w, since: Date.now() });
+  if (!watchTimer) watchTimer = setInterval(checkWatched, 3000);
+}
+let watchTimer = null;
+async function checkWatched() {
+  for (const [id, w] of watched) {
+    let ended;
+    try {
+      ended = await run((id) => {
+        const C = window.require("WAWebCallCollection");
+        if (C.activeCall && C.activeCall.id === id) return null;
+        const e = C.lastEndedCall;
+        return { connected: !!(e && e.id === id && e.wasEverConnected) };
+      }, id);
+    } catch { ended = Date.now() - w.since > 10 * 60_000 ? { connected: true } : null; } // not readable now: give up after 10 min
+    if (!ended) continue;
+    watched.delete(id);
+    // give WhatsApp a moment to write the call's result into the chat; that result also says whether it was missed
+    // (a call answered on the phone instead of here is not missed)
+    setTimeout(() => refreshCallLines(w.chatId, w.incoming && !ended.connected && !w.handled ? w : null), 4000);
+  }
+  if (!watched.size) { clearInterval(watchTimer); watchTimer = null; }
+}
+async function refreshCallLines(chatId, maybeMissed = null) {
+  try {
+    const client = getClient();
+    const chat = await withTimeout(client.getChatById(chatId), 15000);
+    const msgs = await withTimeout(chat.fetchMessages({ limit: 15 }), 15000);
+    const calls = msgs.filter((m) => m.type === "call_log");
+    for (const m of calls) { const rec = toRecord(m, chat); if (rec) storeRecord(rec, 1); }
+    const last = calls[calls.length - 1];
+    if (maybeMissed && last && !last.fromMe && last.timestamp * 1000 >= maybeMissed.since - 60_000 && /miss/i.test(String(last._data?.callOutcome || "")))
+      notify(tr("שיחה שלא נענתה", "Missed call"), `${chatTitle(chatId)} · ${maybeMissed.video ? tr("שיחת וידאו", "video call") : tr("שיחה קולית", "voice call")}`);
+  } catch (e) {
+    console.warn("[call] could not refresh the call line:", String(e.message).slice(0, 100));
+  }
 }
 
 /** Has WhatsApp switched calling on for this account's web connection? */
@@ -92,6 +136,7 @@ export async function current() {
   return raw;
 }
 const connectedAt = new Map();
+const markHandled = () => { for (const w of watched.values()) if (w.incoming) w.handled = true; };
 const fresh = () => (stateCache.at = 0);
 
 /** Start a voice or video call with a chat (a person, or a group). */
@@ -119,6 +164,7 @@ export async function start(chatId, video = false) {
   if (res?.error === "busy") throw new Error(tr("כבר יש שיחה פעילה", "A call is already going on"));
   if (res?.error) throw new Error(tr("וואטסאפ לא התחיל את השיחה", "WhatsApp did not start the call") + ` (${res.error})`);
   console.log(`[call] ${video ? "video" : "voice"} call started with ${chatTitle(chatId)}`);
+  setTimeout(async () => { const c = await current().catch(() => null); if (c?.id) watch({ id: c.id, chatId, incoming: false, video }); }, 3000);
   return { ok: true };
 }
 
@@ -143,6 +189,7 @@ export async function accept(video = false) {
     const s = await r("WAWebVoipStackInterface").getVoipStackInterface();
     await s.acceptCall(true, video, null);
   }, !!video);
+  markHandled();
   fresh();
 }
 
@@ -154,6 +201,7 @@ export async function decline() {
     const s = await r("WAWebVoipStackInterface").getVoipStackInterface();
     await s.rejectCallWithEndReason(r("WAWebVoipWaCallEnums").RejectEndReason.Self);
   });
+  markHandled();
   fresh();
 }
 

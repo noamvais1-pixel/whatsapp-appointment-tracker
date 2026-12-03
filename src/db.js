@@ -93,6 +93,7 @@ const stmts = {
     `INSERT OR IGNORE INTO messages (id, chat_id, chat_name, from_me, sender, body, ts, processed, media_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ),
   setMediaType: db.prepare(`UPDATE messages SET media_type = ? WHERE id = ? AND media_type IS NULL`),
+  setCallBody: db.prepare(`UPDATE messages SET body = ? WHERE id = ? AND body != ?`),
   // only ever moves forward (a late "delivered" must not undo "read")
   setAck: db.prepare(`UPDATE messages SET ack = ? WHERE id = ? AND from_me = 1 AND (ack IS NULL OR ack < ?)`),
   setQuote: db.prepare(`UPDATE messages SET quoted_stanza = ?, quoted_body = ? WHERE id = ? AND quoted_body IS NULL`),
@@ -195,6 +196,8 @@ export function saveMessage(m, processed = 0) {
   if (m.quote) stmts.setQuote.run(m.quote.stanza, m.quote.body, m.id); // new rows, and older ones saved before replies were kept
   if (m.quote?.status) stmts.setQuoteStatus.run(m.quote.status, m.quote.thumb ?? null, m.id);
   if (r.changes === 0 && m.body.startsWith("[איש קשר]")) stmts.fixContactBody.run(m.body, m.id);
+  // a call line is written while the call is still going on; WhatsApp fills in the result (answered, 3:12) when it ends
+  if (r.changes === 0 && m.isCall) stmts.setCallBody.run(m.body, m.id, m.body);
   return r.changes > 0;
 }
 export const setAck = (id, ack) => (ack > 0 ? stmts.setAck.run(ack, id, ack).changes : 0);
