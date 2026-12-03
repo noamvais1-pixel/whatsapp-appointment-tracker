@@ -36,6 +36,7 @@ export async function setUpCalls(client) {
     console.warn("[call] could not turn message sounds off:", String(e.message).slice(0, 100));
   }
   helper().catch(() => {}); // build the screen-sharing helper ahead of the first share
+  installScreenRelay().catch(() => {}); // see my own camera in calls, and share the screen
   if (client.__callsHooked) return;
   client.__callsHooked = true;
   client.on("incoming_call", (call) => {
@@ -177,6 +178,7 @@ export async function start(chatId, video = false) {
     await openInWhatsAppApp(chatId);
     return { ok: true, fallback: true };
   }
+  await installScreenRelay().catch(() => {});
   const res = await run(async (chatId, video) => {
     const r = window.require;
     if (r("WAWebCallCollection").activeCall || r("WAWebCallCollection").pendingOutgoingCall) return { error: "busy" };
@@ -214,6 +216,7 @@ export async function end() {
 
 /** Answer the ringing call (voice, or with the camera on). */
 export async function accept(video = false) {
+  await installScreenRelay().catch(() => {});
   await run(async (video) => {
     const r = window.require;
     try { r("WAWebCallRingtone").stopCallRingtone(); } catch {}
@@ -320,6 +323,20 @@ export async function screens() {
   }
 }
 
+/** My own camera picture during a call (for the dashboard's "me" tile), as JPEG. null when my camera is off. */
+let selfJob = null, lastSelf = { at: 0, buf: null };
+export function selfFrame() {
+  if (Date.now() - lastSelf.at < 80) return Promise.resolve(lastSelf.buf);
+  selfJob ??= (async () => {
+    try {
+      const b64 = await withTimeout(page().evaluate(() => window.__trkScreen?.self?.() || null), 3000).catch(() => null);
+      lastSelf = { at: Date.now(), buf: b64 ? Buffer.from(b64, "base64") : null };
+      return lastSelf.buf;
+    } finally { selfJob = null; }
+  })();
+  return selfJob;
+}
+
 /** The newest picture being shared (what the other side sees), for the dashboard's preview. null when not sharing. */
 export const sharedFrame = () => (screenRunning() ? lastShared : null);
 
@@ -328,15 +345,39 @@ export const sharedFrame = () => (screenRunning() ? lastShared : null);
 // (fewer pictures a second rather than a blurry picture).
 async function installScreenRelay() {
   await run(() => {
-    const V = 2;
+    const V = 3;
     if (window.__trkScreen?.v === V) return;
     const md = navigator.mediaDevices;
     const orig = window.__trkScreen?.orig || md.getDisplayMedia.bind(md);
+    const origUM = window.__trkScreen?.origUM || md.getUserMedia.bind(md);
     const cv = document.createElement("canvas");
     cv.width = 1280; cv.height = 720;
     const ctx = cv.getContext("2d");
     ctx.fillRect(0, 0, cv.width, cv.height);
-    const T = (window.__trkScreen = { v: V, on: false, orig });
+    const T = (window.__trkScreen = { v: V, on: false, orig, origUM, cam: null });
+    // keep hold of the camera WhatsApp opens for a call, so the dashboard can show me my own picture
+    md.getUserMedia = async (c) => {
+      const st = await origUM(c);
+      if (st.getVideoTracks().length) T.cam = st;
+      return st;
+    };
+    T.self = () => {
+      const t = T.cam && T.cam.getVideoTracks().find((x) => x.readyState === "live" && x.enabled && !x.muted);
+      if (!t) return null;
+      if (!T.camVid || T.camVid.srcObject !== T.cam) {
+        T.camVid = Object.assign(document.createElement("video"), { muted: true, playsInline: true, srcObject: T.cam });
+        T.camVid.play().catch(() => {});
+      }
+      const v = T.camVid;
+      if (!v.videoWidth) return null;
+      T.camCv ??= document.createElement("canvas");
+      const k = Math.min(1, 640 / v.videoWidth);
+      T.camCv.width = Math.round(v.videoWidth * k); T.camCv.height = Math.round(v.videoHeight * k);
+      const g = T.camCv.getContext("2d");
+      g.setTransform(-1, 0, 0, 1, T.camCv.width, 0); // mirrored, like a mirror and like WhatsApp's own preview
+      g.drawImage(v, 0, 0, T.camCv.width, T.camCv.height);
+      return T.camCv.toDataURL("image/jpeg", 0.75).split(",")[1];
+    };
     md.getDisplayMedia = async (c) => {
       if (!T.on) return orig(c);
       const st = cv.captureStream(15);

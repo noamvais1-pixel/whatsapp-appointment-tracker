@@ -349,6 +349,14 @@ export function startServer(getClient) {
   app.post("/api/call/share", callRoute(async (c, b) => ({ status: await c.share(!!b.on, b.source || null) })));
   // the screen-share picker: screens and windows with small previews
   app.get("/api/call/screens", callRoute((c) => c.screens()));
+  // my own camera picture, for the "me" tile
+  app.get("/api/call/self", async (req, res) => {
+    try {
+      const buf = await (await calls()).selfFrame();
+      if (!buf) return res.status(204).end();
+      res.set("Cache-Control", "no-store").type("image/jpeg").send(buf);
+    } catch { res.status(204).end(); }
+  });
   // what the other side sees while I share (the newest picture sent into the call)
   app.get("/api/call/shared", async (req, res) => {
     const buf = (await calls()).sharedFrame();
@@ -723,7 +731,7 @@ const PAGE = /* html */ `<!doctype html>
 #panel.stview .ph .pc,body.chats #panel.stview .ph button.pc{display:none}
 #callbar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:22px;background:rgba(20,120,70,.92);color:#fff;box-shadow:0 8px 30px rgba(0,0,0,.25);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
 #cbvideo{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:59;width:min(640px,calc(100vw - 32px));border-radius:18px;overflow:hidden;background:#000;box-shadow:0 10px 40px rgba(0,0,0,.35)}#cbvideo[hidden]{display:none}#cbvideo img{display:block;width:100%;height:auto;min-height:120px}
-#cbvideo.two{display:grid;grid-template-columns:1fr 1fr;gap:2px;width:min(1100px,calc(100vw - 32px))}#cbvideo figure{margin:0;position:relative;background:#000}#cbvideo figure[hidden]{display:none}#cbvideo figcaption{position:absolute;inset:auto 8px 8px auto;padding:4px 10px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;font-size:12.5px}
+#cbvideo.two{display:grid;grid-template-columns:repeat(var(--n,2),1fr);align-items:center;gap:2px;width:min(1100px,calc(100vw - 32px))}#cbvideo.two figure{height:100%;display:grid;place-items:center}#cbvideo.two img{min-height:0;max-height:62vh;object-fit:contain}#cbvideo figure{margin:0;position:relative;background:#000}#cbvideo figure[hidden]{display:none}#cbvideo figcaption{position:absolute;inset:auto 8px 8px auto;padding:4px 10px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;font-size:12.5px}
 .shp{width:min(760px,calc(100% - 32px))}.shp .shg{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;max-height:min(460px,calc(100vh - 180px));overflow:auto;padding:2px}.shp .shi{display:flex;flex-direction:column;gap:4px;align-items:stretch;text-align:start;padding:8px;border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit;font:inherit;cursor:pointer}.shp .shi:hover,.shp .shi:focus-visible{border-color:#16a34a;background:rgba(22,163,74,.08)}.shp .shi img,.shp .shi .ph{width:100%;aspect-ratio:16/10;object-fit:contain;background:#111;border-radius:8px;display:grid;place-items:center;font-size:30px}.shp .shi b{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.shp .shi span{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext}
 #callbar[hidden]{display:none}#callbar.ring{background:rgba(30,90,200,.94)}
 #callbar .cb-who{display:flex;flex-direction:column;line-height:1.3}#callbar .cb-who b{font-size:15px}#callbar .cb-who span{font-size:13px;opacity:.9;font-variant-numeric:tabular-nums}
@@ -752,7 +760,7 @@ body.chats #panel .ph button.pst,.ph .pst{display:inline-block;white-space:nowra
 </div>
 <div id="chatsview"><div class="clist"><div class="csrow"><input id="csearch" type="search" aria-label="חיפוש צ'אט" spellcheck="false" autocorrect="off" placeholder="חיפוש צ'אט או מספר טלפון…" oninput="renderChats()"><button class="newchat" title="צ'אט חדש לפי מספר טלפון" onclick="newChatPrompt()">＋ מספר</button></div><div class="cl" id="clist"></div></div><div id="cslot" class="cempty">בוחרים צ'אט מהרשימה</div></div>
 </main>
-<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div><div id="cbvideo" hidden><figure id="cbpeer" hidden><img id="cbimg" alt="הווידאו של השיחה"></figure><figure id="cbshare" hidden><img id="cbsimg" alt="מה שרואים אצל הצד השני"><figcaption>👁 מה שרואים אצל הצד השני</figcaption></figure></div><dialog class="fwd shp" id="shp" closedby="any" aria-labelledby="shpTitle"><b id="shpTitle">🖥 מה לשתף?</b><div class="what">כל המסך, או חלון אחד בלבד. החלון של התוכנה עצמה לא נכלל בשיתוף.</div><div class="shg" id="shpg"></div><div class="row"><span class="n"></span><button onclick="document.getElementById('shp').close()">ביטול</button></div></dialog>
+<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div><div id="cbvideo" hidden><figure id="cbpeer" hidden><img id="cbimg" alt="הווידאו של השיחה"></figure><figure id="cbself" hidden><img id="cbmimg" alt="אני"><figcaption>🙂 אני</figcaption></figure><figure id="cbshare" hidden><img id="cbsimg" alt="מה שרואים אצל הצד השני"><figcaption>👁 מה שרואים אצל הצד השני</figcaption></figure></div><dialog class="fwd shp" id="shp" closedby="any" aria-labelledby="shpTitle"><b id="shpTitle">🖥 מה לשתף?</b><div class="what">כל המסך, או חלון אחד בלבד. החלון של התוכנה עצמה לא נכלל בשיתוף.</div><div class="shg" id="shpg"></div><div class="row"><span class="n"></span><button onclick="document.getElementById('shp').close()">ביטול</button></div></dialog>
 <div id="panel"><div class="ph"><b id="pname"><span id="pname-t"></span><span class="pn" id="pphone"></span></b><span id="pstatus" class="stat"></span><button class="pst pc" onclick="callStart(false)" title="שיחה קולית" aria-label="שיחה קולית">📞</button><button class="pst pc" onclick="callStart(true)" title="שיחת וידאו" aria-label="שיחת וידאו">🎥</button><button id="pst" class="pst" hidden onclick="toggleStatuses()">📢 סטטוסים</button><button onclick="closeChat()">סגירה</button></div>
 <div class="msgs" id="pmsgs"></div><div class="sent" id="psent" role="status"></div>
 <div class="selbar" id="pselbar" hidden><span class="nm" id="pseln"></span><button class="primary" onclick="fwdSelected()">↪️ העברה</button><button onclick="endSelect()">ביטול</button></div><div class="replybar" id="preply" hidden></div><div class="attach" id="pattach" hidden></div>
@@ -1225,13 +1233,14 @@ function pickShare(i){ const x=SHP[i]; document.getElementById('shp').close(); i
 let vidOn=false; const vidUrls={};
 async function showPic(path,img,fig,key){ try{ const r=await fetch(path,{cache:'no-store'}); if(r.status!==200) return false;
   const u=URL.createObjectURL(await r.blob()); await new Promise(ok=>{ img.onload=img.onerror=ok; img.src=u; }); if(vidUrls[key]) URL.revokeObjectURL(vidUrls[key]); vidUrls[key]=u; fig.hidden=false; return true; }catch{ return false; } }
-async function videoLoop(){ if(vidOn) return; vidOn=true; const box=document.getElementById('cbvideo'), peer=document.getElementById('cbpeer'), shr=document.getElementById('cbshare');
+async function videoLoop(){ if(vidOn) return; vidOn=true; const box=document.getElementById('cbvideo'), peer=document.getElementById('cbpeer'), shr=document.getElementById('cbshare'), me=document.getElementById('cbself');
   while(true){ const c=CALL&&CALL.call; if(!c||!c.connected||!(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) break;
     const a=await showPic('/api/call/frame',document.getElementById('cbimg'),peer,'p'); if(!a) peer.hidden=true;
     const b=c.sharing&&await showPic('/api/call/shared',document.getElementById('cbsimg'),shr,'s'); if(!b) shr.hidden=true;
-    box.classList.toggle('two',!peer.hidden&&!shr.hidden); box.hidden=peer.hidden&&shr.hidden;
+    const m=(c.video||c.cameraOn)&&await showPic('/api/call/self',document.getElementById('cbmimg'),me,'m'); if(!m) me.hidden=true;
+    const n=[peer,me,shr].filter(f=>!f.hidden).length; box.style.setProperty('--n',n); box.classList.toggle('two',n>1); box.hidden=!n;
     await new Promise(ok=>setTimeout(ok,90)); }
-  box.hidden=true; peer.hidden=true; shr.hidden=true; vidOn=false; }
+  box.hidden=true; peer.hidden=true; shr.hidden=true; me.hidden=true; vidOn=false; }
 async function pollCall(){ try{ CALL=await (await fetch('/api/call')).json(); }catch{ CALL=null; } paintCall(); const c=CALL&&CALL.call; if(c&&c.connected&&(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) videoLoop(); }
 pollCall(); setInterval(pollCall,1500);
 load(); setInterval(load,10000); loadAccounts(); setInterval(loadAccounts,30000);

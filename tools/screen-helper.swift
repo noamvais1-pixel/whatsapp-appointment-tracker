@@ -99,7 +99,7 @@ func stream(kind: String, id: UInt32, maxWidth: Int, fps: Int, quality: Double) 
             filter = SCContentFilter(display: d, excludingApplications: c.applications.filter { isOwn($0) }, exceptingWindows: [])
             size = CGSize(width: d.width, height: d.height)
         }
-        let scale = CGFloat(filter.pointPixelScale)
+        let scale = max(CGFloat(filter.pointPixelScale), NSScreen.screens.map { $0.backingScaleFactor }.max() ?? 1)
         let k = min(1, CGFloat(maxWidth) / max(size.width * scale, 1))
         let cfg = SCStreamConfiguration()
         cfg.width = max(2, Int(size.width * scale * k) & ~1)
