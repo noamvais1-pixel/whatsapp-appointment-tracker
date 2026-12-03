@@ -160,6 +160,7 @@ export async function current() {
     if (raw.connected && !connectedAt.has(raw.id)) connectedAt.set(raw.id, Date.now());
     raw.connectedAt = connectedAt.get(raw.id) || null;
   }
+  if (raw && !raw.pending && Date.now() - shareNote.at < 12000) raw.shareNote = shareNote.text;
   const scr = screenRunning();
   if (scr && !shareStarting && Date.now() - scr.since > 8000 && !(raw && !raw.pending && raw.sharing)) stopScreen();
   stateCache = { at: Date.now(), value: raw };
@@ -256,10 +257,23 @@ export async function camera(on) {
  * Headless Chrome has no screen to capture, so WhatsApp's request for the screen is answered with a canvas
  * on its page, and the tracker paints the pictures from screen.js into that canvas.
  */
-let shareStarting = false;
-export async function share(on, source = null) {
-  if (on) shareStarting = true;
-  try { return await shareInner(on, source); } finally { if (on) shareStarting = false; }
+let shareStarting = false, shareQueue = Promise.resolve(), shareNote = { at: 0, text: "" };
+export function share(on, source = null) {
+  // one share action at a time, so quick clicks never leave two captures running
+  const job = shareQueue.then(async () => {
+    if (on) shareStarting = true;
+    try { return await shareInner(on, source); } finally { if (on) shareStarting = false; }
+  });
+  shareQueue = job.catch(() => {});
+  return job;
+}
+// The shared window was closed (or the capture stopped) in the middle of a call: stop sharing in WhatsApp
+// too, so the other side is not left looking at a frozen picture, and say why on the call bar.
+function sharedSourceEnded(why) {
+  console.log(`[screen] the shared ${why === "window-gone" ? "window closed" : "picture stopped"} - sharing stopped`);
+  shareNote = { at: Date.now(), text: why === "window-gone" ? tr("החלון המשותף נסגר, אז השיתוף נעצר", "The shared window closed, so sharing stopped")
+    : tr("שיתוף המסך נעצר", "Screen sharing stopped") };
+  share(false).catch(() => {});
 }
 const SCREEN_ERRORS = {
   "window-gone": ["החלון הזה נסגר או הוסתר. צריך לבחור משהו אחר לשתף.", "That window was closed or hidden. Choose something else to share."],
@@ -268,10 +282,13 @@ const SCREEN_ERRORS = {
 async function shareInner(on, source) {
   if (on) {
     await installScreenRelay();
+    const before = screenRunning()?.source || null;
     try {
-      await startScreen(pushScreenFrame, source);
+      await startScreen(pushScreenFrame, source, sharedSourceEnded);
     } catch (e) {
       stopScreen();
+      // switching failed while already sharing: go back to what was shared, so the call never freezes
+      if (before) await startScreen(pushScreenFrame, before, sharedSourceEnded).catch(() => share(false).catch(() => {}));
       const m = SCREEN_ERRORS[e.message];
       throw new Error(m ? tr(...m) : tr("אין גישה למסך. צריך להפעיל את 'מעקב פגישות' בהגדרות המערכת > פרטיות ואבטחה > הקלטת מסך, ולפתוח את התוכנה מחדש.",
         "No access to the screen. Turn on 'מעקב פגישות' in System Settings > Privacy & Security > Screen Recording, then reopen the app."));

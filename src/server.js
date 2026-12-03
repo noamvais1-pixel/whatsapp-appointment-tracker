@@ -1202,7 +1202,7 @@ function mmss(ms){ const t=Math.max(0,Math.floor(ms/1000)); return Math.floor(t/
 function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL.call; if(!c){ bar.hidden=true; return; }
   bar.hidden=false; bar.classList.toggle('ring',!!c.incoming);
   document.getElementById('cb-name').textContent=(c.video?'🎥 ':'📞 ')+(c.name||'שיחה');
-  document.getElementById('cb-state').textContent=(c.cameraProblem&&!c.incoming?'המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ':'')+(c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…'));
+  document.getElementById('cb-state').textContent=(c.shareNote?c.shareNote+' · ':'')+(c.cameraProblem&&!c.incoming?'המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ':'')+(c.pending?'מתחבר…':c.incoming?(c.video?'שיחת וידאו נכנסת…':'מתקשר/ת אליך…'):c.connected?('בשיחה · '+mmss(Date.now()-(c.connectedAt||Date.now()))):(c.outgoing?'מחייג…':'מתחבר…'));
   const B=(label,fn,cls,title)=>'<button class="'+(cls||'')+'" onclick="'+fn+'" title="'+(title||label)+'">'+label+'</button>';
   const sig=[c.incoming,c.connected,c.muted,c.cameraOn,c.sharing,c.video,!!c.pending].join();
   const box=document.getElementById('cb-btns'); if(box.dataset.sig===sig) return; box.dataset.sig=sig;

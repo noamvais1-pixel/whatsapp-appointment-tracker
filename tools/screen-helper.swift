@@ -106,6 +106,8 @@ func stream(kind: String, id: UInt32, maxWidth: Int, fps: Int, quality: Double) 
         cfg.height = max(2, Int(size.height * scale * k) & ~1)
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps)))
         cfg.showsCursor = true
+        cfg.scalesToFit = true
+        cfg.preservesAspectRatio = true
         cfg.queueDepth = 4
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         let sender = Sender(quality: quality)

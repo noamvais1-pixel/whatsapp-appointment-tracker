@@ -62,12 +62,12 @@ let job = null; // { onFrame, frames, startedAt, how, source, stopped, stopFns, 
  * Start sending pictures (JPEG buffers) of `source` ({kind:"display"|"window", id}; default: the main screen)
  * to onFrame. Resolves once the first picture arrived. Sharing something else stops the previous capture.
  */
-export async function startScreen(onFrame, source = null) {
+export async function startScreen(onFrame, source = null, onEnd = null) {
   const src = source && source.kind ? { kind: source.kind === "window" ? "window" : "display", id: Number(source.id) || 0 } : { kind: "display", id: 0 };
-  if (job && job.source.kind === src.kind && job.source.id === src.id) { job.onFrame = onFrame; return job.first; }
+  if (job && job.source.kind === src.kind && job.source.id === src.id) { job.onFrame = onFrame; job.onEnd = onEnd; return job.first; }
   stopScreen();
   const bin = await helper();
-  const j = (job = { onFrame, frames: 0, startedAt: Date.now(), how: "", source: src, stopped: false, stopFns: [] });
+  const j = (job = { onFrame, onEnd, frames: 0, startedAt: Date.now(), how: "", source: src, stopped: false, stopFns: [] });
   let gotFirst, failFirst;
   j.first = new Promise((ok, no) => { gotFirst = ok; failFirst = no; });
   j.first.catch(() => {});
@@ -152,7 +152,7 @@ export async function startScreen(onFrame, source = null) {
       if (/TCC|-3801|declined/i.test(why)) return giveUp("no-permission");
       if (src.kind === "display" && !j.frames) return useFfmpeg(); // whole screen: try the older ways
       if (src.kind === "window") giveUp(/not found/.test(why) ? "window-gone" : "capture-failed");
-      if (j.frames && job === j) stopScreen(); // the shared window closed
+      if (j.frames && job === j) { stopScreen(); try { j.onEnd?.(src.kind === "window" ? "window-gone" : "capture-failed"); } catch {} } // the shared window closed
     });
   } else if (src.kind === "window") {
     giveUp("no-helper");
