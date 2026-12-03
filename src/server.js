@@ -1237,7 +1237,7 @@ async function videoLoop(){ if(vidOn) return; vidOn=true; const box=document.get
   while(true){ const c=CALL&&CALL.call; if(!c||!c.connected||!(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) break;
     const a=await showPic('/api/call/frame',document.getElementById('cbimg'),peer,'p'); if(!a) peer.hidden=true;
     const b=c.sharing&&await showPic('/api/call/shared',document.getElementById('cbsimg'),shr,'s'); if(!b) shr.hidden=true;
-    const m=(c.video||c.cameraOn)&&await showPic('/api/call/self',document.getElementById('cbmimg'),me,'m'); if(!m) me.hidden=true;
+    const m=(c.video||c.cameraOn||c.sharing)&&await showPic('/api/call/self',document.getElementById('cbmimg'),me,'m'); if(!m) me.hidden=true;
     const n=[peer,me,shr].filter(f=>!f.hidden).length; box.style.setProperty('--n',n); box.classList.toggle('two',n>1); box.hidden=!n;
     await new Promise(ok=>setTimeout(ok,90)); }
   box.hidden=true; peer.hidden=true; shr.hidden=true; me.hidden=true; vidOn=false; }

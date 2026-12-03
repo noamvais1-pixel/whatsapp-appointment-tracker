@@ -248,7 +248,10 @@ export async function mute(on) {
 }
 
 /** Turn my camera on or off during a call. */
+const cameraTurnedOff = new Set(); // calls where I switched my camera off myself
 export async function camera(on) {
+  const c = await current().catch(() => null);
+  if (c?.id) on ? cameraTurnedOff.delete(c.id) : cameraTurnedOff.add(c.id);
   const status = await run(async (on) => (await window.require("WAWebVoipStackInterface").getVoipStackInterface()).setCallVideoMute(!on), !!on);
   fresh();
   return status;
@@ -329,7 +332,9 @@ export function selfFrame() {
   if (Date.now() - lastSelf.at < 80) return Promise.resolve(lastSelf.buf);
   selfJob ??= (async () => {
     try {
-      const b64 = await withTimeout(page().evaluate(() => window.__trkScreen?.self?.() || null), 3000).catch(() => null);
+      const c = await current().catch(() => null);
+      const allow = !!(c && !c.pending && c.connected && !cameraTurnedOff.has(c.id)); // never open the camera after I turned it off
+      const b64 = await withTimeout(page().evaluate((a) => window.__trkScreen?.self?.(a) || null, allow), 3000).catch(() => null);
       lastSelf = { at: Date.now(), buf: b64 ? Buffer.from(b64, "base64") : null };
       return lastSelf.buf;
     } finally { selfJob = null; }
@@ -345,7 +350,7 @@ export const sharedFrame = () => (screenRunning() ? lastShared : null);
 // (fewer pictures a second rather than a blurry picture).
 async function installScreenRelay() {
   await run(() => {
-    const V = 3;
+    const V = 4;
     if (window.__trkScreen?.v === V) return;
     const md = navigator.mediaDevices;
     const orig = window.__trkScreen?.orig || md.getDisplayMedia.bind(md);
@@ -361,11 +366,23 @@ async function installScreenRelay() {
       if (st.getVideoTracks().length) T.cam = st;
       return st;
     };
-    T.self = () => {
-      const t = T.cam && T.cam.getVideoTracks().find((x) => x.readyState === "live" && x.enabled && !x.muted);
-      if (!t) return null;
-      if (!T.camVid || T.camVid.srcObject !== T.cam) {
-        T.camVid = Object.assign(document.createElement("video"), { muted: true, playsInline: true, srcObject: T.cam });
+    // While sharing the screen WhatsApp may stop sending (or drop) the camera; then the camera is opened
+    // just for my own preview (never sent to the call), and closed again 3 seconds after nobody asks for it.
+    const usable = (st) => st && st.getVideoTracks().some((x) => x.readyState === "live" && x.enabled && !x.muted);
+    T.self = (allowPreview) => {
+      T.selfAskedAt = Date.now();
+      let src = usable(T.cam) ? T.cam : null;
+      if (!src && allowPreview) {
+        if (usable(T.preview)) src = T.preview;
+        else if (!T.previewOpening) {
+          T.previewOpening = true;
+          origUM({ video: true }).then((st) => { T.preview = st; }).catch(() => {}).finally(() => { T.previewOpening = false; });
+        }
+      }
+      if (!allowPreview || src !== T.preview) T.stopPreview();
+      if (!src) return null;
+      if (!T.camVid || T.camVid.srcObject !== src) {
+        T.camVid = Object.assign(document.createElement("video"), { muted: true, playsInline: true, srcObject: src });
         T.camVid.play().catch(() => {});
       }
       const v = T.camVid;
@@ -378,6 +395,13 @@ async function installScreenRelay() {
       g.drawImage(v, 0, 0, T.camCv.width, T.camCv.height);
       return T.camCv.toDataURL("image/jpeg", 0.75).split(",")[1];
     };
+    T.stopPreview = () => {
+      if (!T.preview) return;
+      T.preview.getTracks().forEach((x) => x.stop());
+      if (T.camVid?.srcObject === T.preview) T.camVid.srcObject = null;
+      T.preview = null;
+    };
+    setInterval(() => { if (T.preview && Date.now() - (T.selfAskedAt || 0) > 3000) T.stopPreview(); }, 1000);
     md.getDisplayMedia = async (c) => {
       if (!T.on) return orig(c);
       const st = cv.captureStream(15);
