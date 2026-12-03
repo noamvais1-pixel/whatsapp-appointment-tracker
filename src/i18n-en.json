@@ -282,5 +282,13 @@
   ["🖥 לשתף מסך", "🖥 Share screen"],
   ["לנתק", "Hang up"],
   ["הווידאו של השיחה", "The call’s video"],
-  ["המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ", "The Mac’s camera gives no picture (it needs the Mac’s camera permission) · "]
+  ["המצלמה של המק לא נותנת תמונה (צריך הרשאת מצלמה במק) · ", "The Mac’s camera gives no picture (it needs the Mac’s camera permission) · "],
+  ["מה שרואים אצל הצד השני", "What the other side sees"],
+  ["🖥 מה לשתף?", "🖥 What to share?"],
+  ["כל המסך, או חלון אחד בלבד. החלון של התוכנה עצמה לא נכלל בשיתוף.", "The whole screen, or just one window. The tracker’s own window is never included."],
+  ["טוען את החלונות…", "Loading windows…"],
+  ["מסך מספר ", "Screen "],
+  ["כל המסך", "Whole screen"],
+  ["לא נמצא מה לשתף.", "Nothing to share was found."],
+  ["🔁 להחליף מה משותף", "🔁 Change what’s shared"]
 ]

@@ -8,7 +8,7 @@ import { getClient, state, chatTitle, toRecord, storeRecord } from "./whatsapp.j
 import * as store from "./db.js";
 import { notify } from "./notify.js";
 import { tr } from "./i18n.js";
-import { startScreen, stopScreen, screenRunning } from "./screen.js";
+import { startScreen, stopScreen, screenRunning, listSources, helper } from "./screen.js";
 
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), ms))]);
 const page = () => {
@@ -35,6 +35,7 @@ export async function setUpCalls(client) {
   } catch (e) {
     console.warn("[call] could not turn message sounds off:", String(e.message).slice(0, 100));
   }
+  helper().catch(() => {}); // build the screen-sharing helper ahead of the first share
   if (client.__callsHooked) return;
   client.__callsHooked = true;
   client.on("incoming_call", (call) => {
@@ -250,26 +251,35 @@ export async function camera(on) {
 }
 
 /**
- * Share my screen (true) or stop sharing (false).
+ * Share my screen or one window (on=true, source={kind:"display"|"window", id}), switch to something else
+ * while already sharing (same call, new source), or stop sharing (on=false).
  * Headless Chrome has no screen to capture, so WhatsApp's request for the screen is answered with a canvas
- * on its page, and the tracker paints the Mac's screen pictures (screen.js) into that canvas.
+ * on its page, and the tracker paints the pictures from screen.js into that canvas.
  */
 let shareStarting = false;
-export async function share(on) {
+export async function share(on, source = null) {
   if (on) shareStarting = true;
-  try { return await shareInner(on); } finally { if (on) shareStarting = false; }
+  try { return await shareInner(on, source); } finally { if (on) shareStarting = false; }
 }
-async function shareInner(on) {
+const SCREEN_ERRORS = {
+  "window-gone": ["החלון הזה נסגר או הוסתר. צריך לבחור משהו אחר לשתף.", "That window was closed or hidden. Choose something else to share."],
+  "no-helper": ["אי אפשר לשתף חלון בודד במק הזה, רק את כל המסך.", "This Mac can only share the whole screen, not a single window."],
+};
+async function shareInner(on, source) {
   if (on) {
     await installScreenRelay();
     try {
-      await startScreen(pushScreenFrame);
-    } catch {
+      await startScreen(pushScreenFrame, source);
+    } catch (e) {
       stopScreen();
-      throw new Error(tr("אין גישה למסך. צריך להפעיל את 'מעקב פגישות' בהגדרות המערכת > פרטיות ואבטחה > הקלטת מסך, ולפתוח את התוכנה מחדש.",
+      const m = SCREEN_ERRORS[e.message];
+      throw new Error(m ? tr(...m) : tr("אין גישה למסך. צריך להפעיל את 'מעקב פגישות' בהגדרות המערכת > פרטיות ואבטחה > הקלטת מסך, ולפתוח את התוכנה מחדש.",
         "No access to the screen. Turn on 'מעקב פגישות' in System Settings > Privacy & Security > Screen Recording, then reopen the app."));
     }
     await pushScreenFrame.flush();
+    // already sharing in this call: the new pictures simply replace the old ones
+    const c = await current().catch(() => null);
+    if (c && !c.pending && c.sharing) { fresh(); return 0; }
   }
   const status = await run(async (on) => {
     window.__trkScreen && (window.__trkScreen.on = on);
@@ -281,24 +291,47 @@ async function shareInner(on) {
   return status;
 }
 
-// The canvas WhatsApp gets instead of the screen. Installed once per page (again after a page reload).
+/** What can be shared, for the dashboard's picker (screens and windows, with small previews). */
+export async function screens() {
+  try {
+    return { sources: await listSources() };
+  } catch (e) {
+    if (e.message === "no-permission")
+      throw new Error(tr("אין גישה למסך. צריך להפעיל את 'מעקב פגישות' בהגדרות המערכת > פרטיות ואבטחה > הקלטת מסך, ולפתוח את התוכנה מחדש.",
+        "No access to the screen. Turn on 'מעקב פגישות' in System Settings > Privacy & Security > Screen Recording, then reopen the app."));
+    throw e;
+  }
+}
+
+/** The newest picture being shared (what the other side sees), for the dashboard's preview. null when not sharing. */
+export const sharedFrame = () => (screenRunning() ? lastShared : null);
+
+// The canvas WhatsApp gets instead of the screen. Installed once per page (again after a page reload or
+// when this code changes: v). Its track is marked "detail" so WhatsApp's encoder keeps text sharp
+// (fewer pictures a second rather than a blurry picture).
 async function installScreenRelay() {
   await run(() => {
-    if (window.__trkScreen) return;
+    const V = 2;
+    if (window.__trkScreen?.v === V) return;
+    const md = navigator.mediaDevices;
+    const orig = window.__trkScreen?.orig || md.getDisplayMedia.bind(md);
     const cv = document.createElement("canvas");
     cv.width = 1280; cv.height = 720;
     const ctx = cv.getContext("2d");
     ctx.fillRect(0, 0, cv.width, cv.height);
-    const T = (window.__trkScreen = { on: false });
-    const md = navigator.mediaDevices;
-    const orig = md.getDisplayMedia.bind(md);
-    md.getDisplayMedia = async (c) => (T.on ? cv.captureStream(15) : orig(c));
+    const T = (window.__trkScreen = { v: V, on: false, orig });
+    md.getDisplayMedia = async (c) => {
+      if (!T.on) return orig(c);
+      const st = cv.captureStream(15);
+      for (const t of st.getVideoTracks()) try { t.contentHint = "detail"; } catch {}
+      return st;
+    };
     T.draw = async (b64) => {
       const bin = atob(b64);
       const u = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
       const bmp = await createImageBitmap(new Blob([u], { type: "image/jpeg" }));
-      const k = Math.min(1, 1600 / bmp.width), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+      const k = Math.min(1, 1920 / bmp.width), w = Math.round(bmp.width * k) & ~1, h = Math.round(bmp.height * k) & ~1;
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
       ctx.drawImage(bmp, 0, 0, w, h);
       bmp.close();
@@ -306,11 +339,13 @@ async function installScreenRelay() {
   });
 }
 
-// Paint the newest screen picture into the page; pictures that arrive while one is being painted
-// replace each other, so a slow moment never builds a queue.
-let screenBusy = false, screenNext = null;
+// Paint the newest picture into the page; pictures that arrive while one is being painted replace each
+// other, so a slow moment never builds a queue. A still screen sends no new pictures, so the last one is
+// painted again every second to keep the call's video going.
+let screenBusy = false, screenNext = null, lastShared = null, lastPushAt = 0;
 function pushScreenFrame(buf) {
   screenNext = buf;
+  lastShared = buf;
   if (screenBusy) return;
   screenBusy = true;
   (async () => {
@@ -318,12 +353,17 @@ function pushScreenFrame(buf) {
       while (screenNext) {
         const b = screenNext;
         screenNext = null;
+        lastPushAt = Date.now();
         await withTimeout(page().evaluate((x) => window.__trkScreen?.draw(x), b.toString("base64")), 5000).catch(() => {});
       }
     } finally { screenBusy = false; }
   })();
 }
 pushScreenFrame.flush = async () => { for (let i = 0; i < 50 && (screenBusy || screenNext); i++) await new Promise((r) => setTimeout(r, 100)); };
+setInterval(() => {
+  if (!screenRunning()) { lastShared = null; return; }
+  if (lastShared && Date.now() - lastPushAt > 1000) pushScreenFrame(lastShared);
+}, 1000).unref();
 
 /**
  * One picture of the call's video (the other person, with my own small preview in its corner), as JPEG.

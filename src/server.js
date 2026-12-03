@@ -346,7 +346,15 @@ export function startServer(getClient) {
   app.post("/api/call/decline", callRoute((c) => c.decline()));
   app.post("/api/call/mute", callRoute(async (c, b) => ({ status: await c.mute(!!b.on) })));
   app.post("/api/call/camera", callRoute(async (c, b) => ({ status: await c.camera(!!b.on) })));
-  app.post("/api/call/share", callRoute(async (c, b) => ({ status: await c.share(!!b.on) })));
+  app.post("/api/call/share", callRoute(async (c, b) => ({ status: await c.share(!!b.on, b.source || null) })));
+  // the screen-share picker: screens and windows with small previews
+  app.get("/api/call/screens", callRoute((c) => c.screens()));
+  // what the other side sees while I share (the newest picture sent into the call)
+  app.get("/api/call/shared", async (req, res) => {
+    const buf = (await calls()).sharedFrame();
+    if (!buf) return res.status(204).end();
+    res.set("Cache-Control", "no-store").type("image/jpeg").send(buf);
+  });
 
   // Forward a message to up to 5 chats at once (WhatsApp's own limit). Body: { to: [chatId, ...] }
   app.get("/api/messages/:id/info", async (req, res) => {
@@ -715,6 +723,8 @@ const PAGE = /* html */ `<!doctype html>
 #panel.stview .ph .pc,body.chats #panel.stview .ph button.pc{display:none}
 #callbar{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:22px;background:rgba(20,120,70,.92);color:#fff;box-shadow:0 8px 30px rgba(0,0,0,.25);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
 #cbvideo{position:fixed;top:74px;left:50%;transform:translateX(-50%);z-index:59;width:min(640px,calc(100vw - 32px));border-radius:18px;overflow:hidden;background:#000;box-shadow:0 10px 40px rgba(0,0,0,.35)}#cbvideo[hidden]{display:none}#cbvideo img{display:block;width:100%;height:auto;min-height:120px}
+#cbvideo.two{display:grid;grid-template-columns:1fr 1fr;gap:2px;width:min(1100px,calc(100vw - 32px))}#cbvideo figure{margin:0;position:relative;background:#000}#cbvideo figure[hidden]{display:none}#cbvideo figcaption{position:absolute;inset:auto 8px 8px auto;padding:4px 10px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;font-size:12.5px}
+.shp{width:min(760px,calc(100% - 32px))}.shp .shg{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;max-height:min(460px,calc(100vh - 180px));overflow:auto;padding:2px}.shp .shi{display:flex;flex-direction:column;gap:4px;align-items:stretch;text-align:start;padding:8px;border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit;font:inherit;cursor:pointer}.shp .shi:hover,.shp .shi:focus-visible{border-color:#16a34a;background:rgba(22,163,74,.08)}.shp .shi img,.shp .shi .ph{width:100%;aspect-ratio:16/10;object-fit:contain;background:#111;border-radius:8px;display:grid;place-items:center;font-size:30px}.shp .shi b{font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.shp .shi span{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:plaintext}
 #callbar[hidden]{display:none}#callbar.ring{background:rgba(30,90,200,.94)}
 #callbar .cb-who{display:flex;flex-direction:column;line-height:1.3}#callbar .cb-who b{font-size:15px}#callbar .cb-who span{font-size:13px;opacity:.9;font-variant-numeric:tabular-nums}
 #callbar .cb-btns{display:flex;gap:8px;flex-wrap:wrap}#callbar button{border:0;border-radius:999px;padding:8px 14px;min-height:38px;font:inherit;font-size:14px;cursor:pointer;background:rgba(255,255,255,.2);color:#fff}
@@ -742,7 +752,7 @@ body.chats #panel .ph button.pst,.ph .pst{display:inline-block;white-space:nowra
 </div>
 <div id="chatsview"><div class="clist"><div class="csrow"><input id="csearch" type="search" aria-label="חיפוש צ'אט" spellcheck="false" autocorrect="off" placeholder="חיפוש צ'אט או מספר טלפון…" oninput="renderChats()"><button class="newchat" title="צ'אט חדש לפי מספר טלפון" onclick="newChatPrompt()">＋ מספר</button></div><div class="cl" id="clist"></div></div><div id="cslot" class="cempty">בוחרים צ'אט מהרשימה</div></div>
 </main>
-<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div><div id="cbvideo" hidden><img id="cbimg" alt="הווידאו של השיחה"></div>
+<div id="callbar" hidden role="status" aria-live="polite"><span class="cb-who"><b id="cb-name"></b><span id="cb-state"></span></span><span class="cb-btns" id="cb-btns"></span></div><div id="cbvideo" hidden><figure id="cbpeer" hidden><img id="cbimg" alt="הווידאו של השיחה"></figure><figure id="cbshare" hidden><img id="cbsimg" alt="מה שרואים אצל הצד השני"><figcaption>👁 מה שרואים אצל הצד השני</figcaption></figure></div><dialog class="fwd shp" id="shp" closedby="any" aria-labelledby="shpTitle"><b id="shpTitle">🖥 מה לשתף?</b><div class="what">כל המסך, או חלון אחד בלבד. החלון של התוכנה עצמה לא נכלל בשיתוף.</div><div class="shg" id="shpg"></div><div class="row"><span class="n"></span><button onclick="document.getElementById('shp').close()">ביטול</button></div></dialog>
 <div id="panel"><div class="ph"><b id="pname"><span id="pname-t"></span><span class="pn" id="pphone"></span></b><span id="pstatus" class="stat"></span><button class="pst pc" onclick="callStart(false)" title="שיחה קולית" aria-label="שיחה קולית">📞</button><button class="pst pc" onclick="callStart(true)" title="שיחת וידאו" aria-label="שיחת וידאו">🎥</button><button id="pst" class="pst" hidden onclick="toggleStatuses()">📢 סטטוסים</button><button onclick="closeChat()">סגירה</button></div>
 <div class="msgs" id="pmsgs"></div><div class="sent" id="psent" role="status"></div>
 <div class="selbar" id="pselbar" hidden><span class="nm" id="pseln"></span><button class="primary" onclick="fwdSelected()">↪️ העברה</button><button onclick="endSelect()">ביטול</button></div><div class="replybar" id="preply" hidden></div><div class="attach" id="pattach" hidden></div>
@@ -887,7 +897,7 @@ function msgMenu(e){ e.stopPropagation(); const id=e.target.closest('.b').datase
 document.getElementById('pmsgs').addEventListener('contextmenu',e=>{ const b=e.target.closest('.b'); if(!b||e.target.closest('a')||String(getSelection())) return; e.preventDefault(); msgMenu(e); });
 // ticks on my messages, as in WhatsApp: ✓ sent, ✓✓ grey delivered, ✓✓ blue read. Click them for who read it.
 function ticks(m){ if(!m.from_me||m.deleted_at) return '';
-  if(/^(📞|🎥) (שיחה|שיחת|Voice call|Video call)/.test(m.body||'')) return ''; // call lines never get WhatsApp's sent/delivered marks
+  if(/^(📞|🎥) (\\u05e9\\u05d9\\u05d7[\\u05d4\\u05ea]|Voice call|Video call)/.test(m.body||'')) return ''; // call lines never get WhatsApp's sent/delivered marks
   const a=m.ack||0, t=a>=3?['✓✓','rd','נקראה']:a===2?['✓✓','','נמסרה, עדיין לא נקראה']:a===1?['✓','','נשלחה, עדיין לא נמסרה']:['🕓','','ממתינה לשליחה'];
   return ' <span class="tk '+t[1]+'" title="'+t[2]+' (לחיצה: מי קרא)" onclick="event.stopPropagation();readInfo(pmsgs[this.closest(&quot;.b&quot;).dataset.id])">'+t[0]+'</span>'; }
 async function readInfo(m){ if(!m) return; let j; try{ const r=await fetch('/api/messages/'+encodeURIComponent(m.id)+'/info'); j=await r.json(); if(!r.ok) throw new Error(j.error||''); }catch(e){ alert('לא הצלחתי לבדוק מי קרא: '+(e.message||'')); return; }
@@ -1199,15 +1209,29 @@ function paintCall(){ const bar=document.getElementById('callbar'), c=CALL&&CALL
   box.innerHTML=c.incoming?(B('📞 לענות',"callAct('accept',{video:false})",'ok')+(c.video?B('🎥 לענות עם וידאו',"callAct('accept',{video:true})",'ok'):'')+B('לדחות',"callAct('decline')",'end'))
     :(c.pending?'':B(c.muted?'🎙 להפעיל מיקרופון':'🔇 להשתיק',"callAct('mute',{on:"+!c.muted+"})",c.muted?'on':'')
       +B(c.cameraOn?'📷 לכבות מצלמה':'📷 להפעיל מצלמה',"callAct('camera',{on:"+!c.cameraOn+"})",c.cameraOn?'on':'')
-      +B(c.sharing?'🖥 להפסיק שיתוף':'🖥 לשתף מסך',"callAct('share',{on:"+!c.sharing+"})",c.sharing?'on':''))
+      +(c.sharing?B('🔁 להחליף מה משותף','openSharePicker()')+B('🖥 להפסיק שיתוף',"callAct('share',{on:false})",'on'):B('🖥 לשתף מסך','openSharePicker()')))
     +(c.incoming?'':B('לנתק',"callAct('end')",'end')); }
-// the call's video: a fresh picture from the tracker several times a second, while a video call is connected
-let vidOn=false, vidUrl=null;
-async function videoLoop(){ if(vidOn) return; vidOn=true; const img=document.getElementById('cbimg'), box=document.getElementById('cbvideo');
+// screen sharing: choose the whole screen or one window, like in Google Meet
+let SHP=[];
+async function openSharePicker(){ const d=document.getElementById('shp'), g=document.getElementById('shpg');
+  g.innerHTML='<div class="stat">טוען את החלונות…</div>'; if(!d.open) d.showModal();
+  try{ const r=await fetch('/api/call/screens',{cache:'no-store'}); const j=await r.json(); if(!r.ok) throw new Error(j.error||r.status); SHP=j.sources||[]; }
+  catch(e){ g.innerHTML='<div class="stat">'+esc(e.message||'')+'</div>'; return; }
+  g.innerHTML=SHP.map((x,i)=>'<button class="shi" onclick="pickShare('+i+')">'+(x.thumb?'<img src="data:image/jpeg;base64,'+x.thumb+'" alt="">':'<span class="ph">🖥</span>')
+    +'<b>'+esc(x.kind==='display'?(x.count>1?'מסך מספר '+x.n:'כל המסך'):x.app)+'</b>'+(x.kind==='window'&&x.title?'<span>'+esc(x.title)+'</span>':'')+'</button>').join('')||'<div class="stat">לא נמצא מה לשתף.</div>'; }
+function pickShare(i){ const x=SHP[i]; document.getElementById('shp').close(); if(x) callAct('share',{on:true,source:{kind:x.kind,id:x.id}}); }
+// the call's video: fresh pictures from the tracker several times a second, while a video call is connected.
+// While sharing, a second picture shows exactly what the other side sees.
+let vidOn=false; const vidUrls={};
+async function showPic(path,img,fig,key){ try{ const r=await fetch(path,{cache:'no-store'}); if(r.status!==200) return false;
+  const u=URL.createObjectURL(await r.blob()); await new Promise(ok=>{ img.onload=img.onerror=ok; img.src=u; }); if(vidUrls[key]) URL.revokeObjectURL(vidUrls[key]); vidUrls[key]=u; fig.hidden=false; return true; }catch{ return false; } }
+async function videoLoop(){ if(vidOn) return; vidOn=true; const box=document.getElementById('cbvideo'), peer=document.getElementById('cbpeer'), shr=document.getElementById('cbshare');
   while(true){ const c=CALL&&CALL.call; if(!c||!c.connected||!(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) break;
-    try{ const r=await fetch('/api/call/frame',{cache:'no-store'}); if(r.status===200){ const u=URL.createObjectURL(await r.blob()); await new Promise(ok=>{ img.onload=img.onerror=ok; img.src=u; }); if(vidUrl) URL.revokeObjectURL(vidUrl); vidUrl=u; box.hidden=false; } }catch{}
+    const a=await showPic('/api/call/frame',document.getElementById('cbimg'),peer,'p'); if(!a) peer.hidden=true;
+    const b=c.sharing&&await showPic('/api/call/shared',document.getElementById('cbsimg'),shr,'s'); if(!b) shr.hidden=true;
+    box.classList.toggle('two',!peer.hidden&&!shr.hidden); box.hidden=peer.hidden&&shr.hidden;
     await new Promise(ok=>setTimeout(ok,90)); }
-  box.hidden=true; vidOn=false; }
+  box.hidden=true; peer.hidden=true; shr.hidden=true; vidOn=false; }
 async function pollCall(){ try{ CALL=await (await fetch('/api/call')).json(); }catch{ CALL=null; } paintCall(); const c=CALL&&CALL.call; if(c&&c.connected&&(c.video||c.peerVideo||c.peerSharing||c.cameraOn||c.sharing)) videoLoop(); }
 pollCall(); setInterval(pollCall,1500);
 load(); setInterval(load,10000); loadAccounts(); setInterval(loadAccounts,30000);
