@@ -1,0 +1,52 @@
+{
+  "enabledPlugins": {
+    "marketing@synced": false,
+    "sales@synced": false,
+    "legal@synced": false,
+    "product-management@synced": false,
+    "productivity@synced": false,
+    "enterprise-search@synced": false,
+    "data@synced": false,
+    "customer-support@synced": false,
+    "cowork-plugin-management@synced": false,
+    "expo@claude-plugins-official": false
+  },
+  "deniedMcpServers": [
+    {
+      "serverName": "claude.ai Claude Docs"
+    },
+    {
+      "serverName": "claude.ai artlist"
+    },
+    {
+      "serverName": "claude.ai MCP Market Hub"
+    },
+    {
+      "serverName": "claude.ai WhisperAI"
+    },
+    {
+      "serverName": "claude.ai Canva"
+    },
+    {
+      "serverName": "claude.ai Higgsfiel"
+    },
+    {
+      "serverName": "claude.ai Tactiq"
+    },
+    {
+      "serverName": "magic"
+    },
+    {
+      "serverName": "nanobanana"
+    },
+    {
+      "serverName": "linkedin"
+    },
+    {
+      "serverName": "linkedin-miriam"
+    },
+    {
+      "serverName": "linkedin-miriam-personal"
+    }
+  ]
+}
