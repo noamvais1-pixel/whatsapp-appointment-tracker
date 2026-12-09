@@ -1085,7 +1085,8 @@ async function toggleRec(){ if(rec){ stopRec(); return; } if(!cur) return;
     if(r.cancelled||!r.chunks.length){ renderAttach(); return; }
     const blob=new Blob(r.chunks,{type:mr.mimeType||'audio/mp4'}); const fr=new FileReader();
     fr.onload=()=>{ pending={voice:true,name:'הודעה קולית',mimetype:blob.type,data:String(fr.result).split(',')[1],size:blob.size,audioUrl:URL.createObjectURL(blob)}; renderAttach(); }; fr.readAsDataURL(blob); };
-  mr.start(250); const b=document.getElementById('pmic'); b.classList.add('rec'); b.textContent='■'; b.title='לעצור את ההקלטה';
+  // no timeslice: WebKit (the app window) drops audio a second or two in when asked for small pieces every 250ms; one piece at stop keeps it whole
+  mr.start(); const b=document.getElementById('pmic'); b.classList.add('rec'); b.textContent='■'; b.title='לעצור את ההקלטה';
   const tick=()=>{ if(!rec) return; const s=Math.floor((Date.now()-rec.start)/1000); const a=document.getElementById('pattach'); a.hidden=false; a.innerHTML='<span class="recdot"></span><span class="nm"><b>מקליט… '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+'</b><span class="muted">לחיצה על ■ לסיום</span></span><span class="x" onclick="cancelRec()" title="לבטל">✕</span>'; if(s>=600) stopRec(); };
   tick(); rec.timer=setInterval(tick,500); }
 function stopRec(){ if(rec&&rec.mr.state!=='inactive') rec.mr.stop(); }
