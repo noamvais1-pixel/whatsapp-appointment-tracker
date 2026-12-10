@@ -406,6 +406,9 @@ function createClient({ onReady } = {}) {
       executablePath: config.chromePath,
       // Right after waking from deep sleep Chrome can take well over the default 30 s to start.
       timeout: 120000,
+      // Quitting is handled by index.js (close WhatsApp, let Chrome finish writing, then exit). Puppeteer's own
+      // handlers would hard-kill Chrome and exit first on Ctrl+C / SIGTERM, which can lose the login.
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       // Calls: the hidden browser plays the call's sound on the Mac and uses the Mac's microphone
       // (puppeteer mutes it by default, and there is no one to click "allow" on its microphone prompt).
       ignoreDefaultArgs: ["--mute-audio"],
