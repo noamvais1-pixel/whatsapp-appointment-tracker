@@ -264,6 +264,14 @@ export function startClient({ onReady } = {}) {
  * optionally wipes the messages and items that came from the old phone.
  */
 export async function relink({ clearData = false } = {}) {
+  if (shuttingDown) return;
+  // Let a reconnect that is already running finish first, then hold the flag so none starts meanwhile:
+  // two of them at once could close each other's freshly started Chrome.
+  for (let i = 0; i < 600 && reconnecting; i++) await sleep(500);
+  reconnecting = true;
+  try { await relinkNow({ clearData }); } finally { reconnecting = false; }
+}
+async function relinkNow({ clearData }) {
   state.status = "switching";
   state.qrDataUrl = null;
   const old = current;

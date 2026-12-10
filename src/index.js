@@ -34,8 +34,6 @@ process.on("exit", () => releaseLock(LOCK_FILE));
 
 console.log(`Model: ${config.geminiModel} | Timezone: ${config.timezone} | backfill: ${config.backfillDays} days | groups: ${config.ignoreGroups ? "ignored" : "included"}`);
 
-// Keep the Mac from going to idle-sleep while the tracker runs (it cannot read messages while asleep).
-// Closing the lid still sleeps the Mac. Set KEEP_AWAKE=false in .env to turn this off.
 // The dashboard port: if it is taken (another program, or a copy started some other way), stop here, before Chrome.
 try {
   await startServer(getClient);
@@ -47,6 +45,8 @@ try {
   process.exit(1);
 }
 
+// Keep the Mac from going to idle-sleep while the tracker runs (it cannot read messages while asleep).
+// Closing the lid still sleeps the Mac. Set KEEP_AWAKE=false in .env to turn this off.
 if ((process.env.KEEP_AWAKE || "true").toLowerCase() !== "false" && process.platform === "darwin") {
   import("node:child_process").then(({ spawn }) => {
     const c = spawn("caffeinate", ["-i", "-w", String(process.pid)], { detached: true, stdio: "ignore" });
