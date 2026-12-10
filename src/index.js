@@ -1,6 +1,8 @@
-import { config } from "./config.js";
-import { startClient, getClient, state, sendToSelf, hardReconnect, isReconnecting, waitForInternet, markDeletedOnPage } from "./whatsapp.js";
-import { startServer } from "./server.js";
+import path from "node:path";
+import { config, DATA_DIR } from "./config.js";
+import { startClient, state, getClient, sendToSelf, hardReconnect, isReconnecting, waitForInternet, markDeletedOnPage, reconnectPolicy, closeForShutdown, closeLeftoverChrome } from "./whatsapp.js";
+import { startServer, closeServer } from "./server.js";
+import { acquireLock, releaseLock } from "./lifecycle.js";
 import { processPending } from "./processor.js";
 import { buildDigest, localDateKey } from "./digest.js";
 import * as store from "./db.js";
@@ -19,10 +21,32 @@ if (!config.geminiKey) {
   process.exit(1);
 }
 
+// Only one copy of the tracker per project folder: two copies would share one WhatsApp login and keep
+// closing each other's hidden Chrome. The lock is taken before anything else starts.
+const LOCK_FILE = path.join(DATA_DIR, "tracker.pid");
+const lock = acquireLock(LOCK_FILE);
+if (!lock.ok) {
+  console.error(`\nThe tracker is already running from this folder${lock.pid ? ` (process ${lock.pid})` : ""}. ` +
+    `Not starting a second copy, and no Chrome was opened.\nOpen http://localhost:${config.port} to use it, or quit it first.\n`);
+  process.exit(1);
+}
+process.on("exit", () => releaseLock(LOCK_FILE));
+
 console.log(`Model: ${config.geminiModel} | Timezone: ${config.timezone} | backfill: ${config.backfillDays} days | groups: ${config.ignoreGroups ? "ignored" : "included"}`);
 
 // Keep the Mac from going to idle-sleep while the tracker runs (it cannot read messages while asleep).
 // Closing the lid still sleeps the Mac. Set KEEP_AWAKE=false in .env to turn this off.
+// The dashboard port: if it is taken (another program, or a copy started some other way), stop here, before Chrome.
+try {
+  await startServer(getClient);
+} catch (e) {
+  console.error(e.code === "EADDRINUSE"
+    ? `\nPort ${config.port} is already in use - another copy of the tracker (or another program) has it. Not starting, and no Chrome was opened.\n`
+    : `\nThe dashboard could not start: ${e.message}\n`);
+  releaseLock(LOCK_FILE);
+  process.exit(1);
+}
+
 if ((process.env.KEEP_AWAKE || "true").toLowerCase() !== "false" && process.platform === "darwin") {
   import("node:child_process").then(({ spawn }) => {
     const c = spawn("caffeinate", ["-i", "-w", String(process.pid)], { detached: true, stdio: "ignore" });
@@ -31,7 +55,8 @@ if ((process.env.KEEP_AWAKE || "true").toLowerCase() !== "false" && process.plat
   });
 }
 
-startServer(getClient);
+// A Chrome left on this folder's WhatsApp profile by a copy that crashed would block the new one.
+await closeLeftoverChrome();
 // After a restart with no network yet (e.g. the Mac just booted), wait for it before opening WhatsApp Web.
 await waitForInternet();
 startClient({
@@ -116,30 +141,47 @@ setInterval(() => {
 // Watchdog: WhatsApp Web occasionally hangs while "loading chats" and never reports ready.
 // If we sit in a connecting state for more than 5 minutes, restart the connection (a gentle
 // reconnect alone can take ~3 min: closing Chrome, up to 2 min to start it again).
-// A failed start or a dropped link ("disconnected") is retried after 1 minute.
+// A failed start or a dropped link ("disconnected") is retried after 5 s, then 10 s, 20 s ... up to 5 min
+// between tries; after 10 tries in a row that never got back to "ready", it stops and says so.
 let stuckSince = null;
 setInterval(() => {
   const connecting = ["starting", "authenticating"].includes(state.status);
   const dropped = state.status === "disconnected";
-  if ((!connecting && !dropped) || isReconnecting()) { stuckSince = null; return; }
+  if ((!connecting && !dropped) || isReconnecting() || reconnectPolicy.gaveUp) { stuckSince = null; return; }
   stuckSince ??= Date.now();
-  const limit = dropped ? 60_000 : 5 * 60_000;
+  const limit = dropped ? reconnectPolicy.delay() : 5 * 60_000;
   if (Date.now() - stuckSince > limit) {
     stuckSince = null;
     hardReconnect(dropped ? "link dropped" : "connection hung").catch((e) => console.error("[watchdog] reconnect failed:", e.message));
   }
-}, 30_000);
+}, 5_000);
 
-export async function shutdown() {
-  console.log("\nShutting down...");
-  try { await getClient()?.destroy(); } catch {}
-  process.exit(0);
+// Quitting (Ctrl+C, the dashboard's Exit button, an update, launch.sh, a crash): stop the dashboard, close
+// WhatsApp and its hidden Chrome, remove the lock, then exit. If closing hangs, exit anyway after 30 s
+// (a Chrome left behind is closed by the next start).
+let stopping = null;
+export function shutdown(code = 0, why = "") {
+  if (stopping) return stopping;
+  console.log(`\nShutting down${why ? ` (${why})` : ""}... closing WhatsApp and its hidden Chrome`);
+  setTimeout(() => { console.error("[shutdown] closing took too long - exiting now"); releaseLock(LOCK_FILE); process.exit(code || 1); }, 30_000);
+  stopping = (async () => {
+    closeServer();
+    try { await closeForShutdown(); } catch (e) { console.error("[shutdown]", e.message); }
+    releaseLock(LOCK_FILE);
+    console.log("[shutdown] done");
+    process.exit(code);
+  })();
+  return stopping;
 }
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
+process.on("SIGINT", () => shutdown(0, "Ctrl+C"));
+process.on("SIGTERM", () => shutdown(0, "asked to stop"));
+process.on("SIGHUP", () => shutdown(0, "terminal closed"));
+// Force a reconnect from a terminal (kill -USR2 <pid>), e.g. to test that a reconnect leaves exactly one Chrome.
+process.on("SIGUSR2", () => hardReconnect("asked by SIGUSR2").catch((e) => console.error("[whatsapp] reconnect failed:", e.message)));
+process.on("uncaughtException", (e) => { console.error("[error] crash:", e?.stack || e); shutdown(1, "crash"); });
 
 // When WhatsApp logs the tracker out, whatsapp-web.js re-injects into the page twice at once and
 // throws where nothing catches it (2026-10-08: "window['onQRChangedEvent'] already exists").
 // Stay up instead of dying: the watchdog reconnects, the dashboard shows a fresh QR code and the
-// status notification tells the user to scan it.
+// status notification tells the user to scan it. (So unlike a crash, this does not shut the tracker down.)
 process.on("unhandledRejection", (e) => console.error("[error] unexpected:", e?.stack || e));

@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(here, "..");
-export const DATA_DIR = path.join(ROOT, "data");
+// TRACKER_DATA_DIR: the tests point this at a temporary folder so they never touch the live data/ (login, database).
+export const DATA_DIR = process.env.TRACKER_DATA_DIR ? path.resolve(process.env.TRACKER_DATA_DIR) : path.join(ROOT, "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const list = (v) =>

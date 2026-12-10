@@ -1,7 +1,5 @@
 import pkg from "whatsapp-web.js";
 import fs from "node:fs";
-import path from "node:path";
-import { execFile } from "node:child_process";
 import dns from "node:dns";
 import qrcodeTerminal from "qrcode-terminal";
 import QRCode from "qrcode";
@@ -10,6 +8,7 @@ import * as store from "./db.js";
 import { processPending } from "./processor.js";
 import { notify } from "./notify.js";
 import { tr } from "./i18n.js";
+import { ReconnectPolicy, closeProfileChrome, profileDirFor } from "./lifecycle.js";
 
 const { Client, LocalAuth } = pkg;
 
@@ -231,9 +230,18 @@ let current = null;
 let readyHook = null;
 export const getClient = () => current;
 
-/** Start (or restart) the WhatsApp client. */
+let shuttingDown = false;
+/** Reconnect pacing: 5 s doubling to 5 min, and give up after 10 in a row that never got back to "ready". */
+export const reconnectPolicy = new ReconnectPolicy();
+
+/** Start (or restart) the WhatsApp client. Never a second one while one exists: close it first (hardReconnect / relink). */
 export function startClient({ onReady } = {}) {
   if (onReady) readyHook = onReady;
+  if (shuttingDown) return null;
+  if (current) {
+    console.warn("[whatsapp] a WhatsApp client is already running - not starting a second one (and no second Chrome)");
+    return current;
+  }
   state.status = "starting";
   state.qrDataUrl = null;
   state.me = null;
@@ -265,7 +273,9 @@ export async function relink({ clearData = false } = {}) {
     catch (e) { console.warn("[whatsapp] logout skipped:", String(e.message).slice(0, 100)); }
     try { await withTimeout(old.destroy(), 15000); } catch {}
   }
+  await closeProfileChrome(profileDirFor(config.authDir)); // the old Chrome must be gone before its folder is removed
   try { fs.rmSync(config.authDir, { recursive: true, force: true }); } catch {}
+  reconnectPolicy.reset();
   if (clearData) {
     store.wipeAll();
     console.log("[whatsapp] cleared messages and items from the previous phone");
@@ -335,10 +345,12 @@ export const isReconnecting = () => reconnecting;
 
 /** Reconnect from scratch: close the old client, kill any hidden Chrome still holding the login folder, start again. */
 export async function hardReconnect(reason = "") {
+  if (shuttingDown) return;
   if (reconnecting) { console.log(`[whatsapp] reconnect already in progress - skipping (${reason})`); return; }
+  if (reconnectPolicy.gaveUp) { console.warn(`[whatsapp] automatic reconnects are stopped after repeated failures - not reconnecting (${reason})`); return; }
   reconnecting = true;
   try {
-    console.warn(`[whatsapp] reconnecting${reason ? ` (${reason})` : ""}`);
+    console.warn(`[whatsapp] reconnecting${reason ? ` (${reason})` : ""} - attempt ${reconnectPolicy.failures + 1} of ${reconnectPolicy.maxFailures}`);
     const old = current;
     current = null;
     state.status = "starting";
@@ -347,9 +359,20 @@ export async function hardReconnect(reason = "") {
       try { await withTimeout(old.destroy(), 10000); }
       catch (e) { console.warn("[whatsapp] old client did not close cleanly:", String(e.message).slice(0, 80)); }
     }
-    await killStaleBrowser();
+    // The old Chrome must be fully gone before a new one opens the same profile folder.
+    await closeProfileChrome(profileDirFor(config.authDir));
     // Only start WhatsApp Web again once the internet is back (the old browser is already closed, so nothing is lost by waiting).
-    await waitForInternet();
+    const online = await waitForInternet();
+    if (shuttingDown) return;
+    // Count this attempt until it reaches "ready" (an offline attempt doesn't count: a long Wi-Fi outage is not a failure).
+    if (online && reconnectPolicy.failed()) {
+      const msg = tr(
+        `וואטסאפ לא הצליח להתחבר אחרי ${reconnectPolicy.maxFailures} ניסיונות. הניסיונות האוטומטיים נעצרו - יש לסגור ולפתוח את התוכנה מחדש.`,
+        `WhatsApp failed to connect ${reconnectPolicy.maxFailures} times in a row. Automatic retries stopped - quit and reopen the app.`);
+      console.error(`[whatsapp] ${msg} (last reason: ${reason})`);
+      notify(tr("מעקב פגישות", "Tracker"), msg);
+      // This is the last try; if it fails too, the watchdog will not start another one.
+    }
     state.lastError = null;
     startClient();
   } finally {
@@ -357,23 +380,21 @@ export async function hardReconnect(reason = "") {
   }
 }
 
-const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, () => resolve()));
-const browserStillRunning = () => new Promise((resolve) => execFile("pgrep", ["-f", config.authDir], (err) => resolve(!err)));
-async function killStaleBrowser() {
-  // A Chrome that is still holding our profile folder blocks every new launch ("browser is already running").
-  // Ask it to quit and give it time to finish writing: a force-kill while it saves can lose the
-  // WhatsApp login and bring back the QR code (2026-11-03, after the battery ran out).
-  await run("pkill", ["-TERM", "-f", config.authDir]);
-  for (let i = 0; i < 30 && (await browserStillRunning()); i++) await sleep(1000);
-  if (await browserStillRunning()) {
-    console.warn("[whatsapp] hidden Chrome did not quit within 30 s - forcing it");
-    await run("pkill", ["-KILL", "-f", config.authDir]);
-    await sleep(1000);
+/** Close the WhatsApp client and its Chrome for good (app quitting). Safe to call more than once. */
+export async function closeForShutdown() {
+  shuttingDown = true;
+  const old = current;
+  current = null;
+  if (old) {
+    try { await withTimeout(old.destroy(), 10000); }
+    catch (e) { console.warn("[whatsapp] client did not close cleanly:", String(e.message).slice(0, 80)); }
   }
-  for (const f of ["SingletonLock", "SingletonSocket", "SingletonCookie"]) {
-    try { fs.rmSync(path.join(config.authDir, "session", f), { force: true }); } catch {}
-  }
+  // Whatever is still holding this folder's profile (a Chrome that ignored destroy, or a half-started one).
+  await closeProfileChrome(profileDirFor(config.authDir), { graceMs: 10_000 });
 }
+
+/** Startup: close any Chrome a crashed earlier copy left on this folder's profile, and clear its lock files. */
+export const closeLeftoverChrome = () => closeProfileChrome(profileDirFor(config.authDir));
 
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), ms))]);
 
@@ -422,6 +443,7 @@ function createClient({ onReady } = {}) {
 
   client.on("ready", async () => {
     state.status = "ready";
+    reconnectPolicy.succeeded();
     state.health.readErrors = 0;
     state.qrDataUrl = null;
     state.me = client.info?.pushname || client.info?.wid?.user || "me";

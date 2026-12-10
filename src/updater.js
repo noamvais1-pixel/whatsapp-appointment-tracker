@@ -70,7 +70,8 @@ export async function checkForUpdates({ apply = true } = {}) {
     updState.lastError = null;
     console.log("[update] installed; restarting in 5 seconds");
     // A detached helper relaunches the tracker after this process has quit cleanly.
-    spawn("/bin/bash", ["-c", `sleep 6; /bin/bash "${ROOT}/launch.sh" --no-open`], { detached: true, stdio: "ignore", cwd: ROOT }).unref();
+    // It waits (up to 60 s) for this copy to finish closing Chrome and release its lock, or the new copy would refuse to start.
+    spawn("/bin/bash", ["-c", `sleep 6; for i in $(seq 1 60); do kill -0 ${process.pid} 2>/dev/null || break; sleep 1; done; /bin/bash "${ROOT}/launch.sh" --no-open`], { detached: true, stdio: "ignore", cwd: ROOT }).unref();
     setTimeout(async () => { try { (await import("./index.js")).shutdown(); } catch { process.exit(0); } }, 5000);
     return updState;
   } catch (e) {

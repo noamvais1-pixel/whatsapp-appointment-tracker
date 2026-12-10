@@ -430,7 +430,27 @@ export function startServer(getClient) {
 
   app.get("/", (req, res) => res.type("html").send(EN ? (PAGE_EN ??= englishPage(PAGE)) : PAGE));
 
-  app.listen(config.port, config.bindHost, () => {
+  // Resolves once the port is open; rejects (e.g. EADDRINUSE: another copy already has it) before
+  // anything else starts, so a second copy never goes on to open WhatsApp and Chrome.
+  return new Promise((resolve, reject) => {
+    httpServer = app.listen(config.port, config.bindHost, (err) => {
+      if (err) { httpServer = null; return reject(err); }
+      logListening();
+      resolve(app);
+    });
+  });
+}
+
+let httpServer = null;
+/** Stop taking requests (app quitting), so a restart can open the port at once. */
+export function closeServer() {
+  if (!httpServer) return;
+  try { httpServer.close(); httpServer.closeAllConnections?.(); } catch {}
+  httpServer = null;
+}
+
+function logListening() {
+  {
     console.log(`[dashboard] on this Mac:  http://localhost:${config.port}`);
     if (config.bindHost === "127.0.0.1" || config.bindHost === "localhost") {
       console.log("[dashboard] BIND_HOST limits this to the Mac only - other devices cannot reach it");
@@ -446,8 +466,7 @@ export function startServer(getClient) {
       console.log("[dashboard] WARNING: no DASHBOARD_PASSWORD set. Anyone on this Wi-Fi network can read your messages,");
       console.log("[dashboard]          including bank details and ID numbers. Set DASHBOARD_PASSWORD in .env.");
     }
-  });
-  return app;
+  }
 }
 
 const MANIFEST = JSON.stringify({

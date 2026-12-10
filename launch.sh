@@ -17,11 +17,23 @@ stop_own_tracker() {
   done
 }
 
+own_tracker_running() {
+  pgrep -f "$DIR/src/index.js" >/dev/null 2>&1 && return 0
+  for pid in $(pgrep -f "node src/index.js"); do
+    [ "$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')" = "$DIR" ] && return 0
+  done
+  return 1
+}
+
 if ! alive; then
   cd "$DIR" || { osascript -e 'display alert "מעקב פגישות" message "תיקיית הפרויקט לא נמצאה בשולחן העבודה."'; exit 1; }
   mkdir -p data
   # a half-dead previous copy (or its hidden Chrome) would block the new one
-  stop_own_tracker; pkill -f "$DIR/data/whatsapp-session" 2>/dev/null; sleep 1
+  # (the tracker closes its own Chrome when asked to stop; wait up to 40 s for that before forcing anything)
+  stop_own_tracker
+  for i in $(seq 1 40); do own_tracker_running || break; sleep 1; done
+  own_tracker_running && { pkill -KILL -f "$DIR/src/index.js" 2>/dev/null; sleep 1; }
+  pkill -f -- "--user-data-dir=$DIR/data/whatsapp-session/session" 2>/dev/null; sleep 1
   [ -f data/tracker.log ] && [ "$(stat -f%z data/tracker.log)" -gt 5000000 ] && : > data/tracker.log
   nohup "$NODE" "$DIR/src/index.js" >> data/tracker.log 2>&1 &
   for i in $(seq 1 60); do sleep 0.5; alive && break; done
