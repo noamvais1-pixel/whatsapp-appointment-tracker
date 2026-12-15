@@ -303,6 +303,20 @@ const statusRows = db.prepare(
      FROM messages m LEFT JOIN media md ON md.msg_id = m.id WHERE m.chat_id = 'status@broadcast' AND m.from_me = 0 ORDER BY m.ts`,
 );
 export const allStatuses = () => statusRows.all();
+/** Delete every stored status whose id is not in liveIds (gone from WhatsApp). Returns the removed rows with their media info. */
+export function forgetStatusesExcept(liveIds) {
+  const live = new Set(liveIds);
+  const gone = db.prepare(
+    `SELECT m.id, md.path AS media_path, md.thumb AS media_thumb FROM messages m LEFT JOIN media md ON md.msg_id = m.id WHERE m.chat_id = 'status@broadcast'`,
+  ).all().filter((r) => !live.has(r.id));
+  if (!gone.length) return [];
+  db.exec("BEGIN");
+  try {
+    for (const r of gone) { stmts.deleteMedia.run(r.id); stmts.forgetMessage.run(r.id); }
+    db.exec("COMMIT");
+  } catch (e) { db.exec("ROLLBACK"); throw e; }
+  return gone;
+}
 export const getPhone = (chatId) => stmts.getPhone.get(chatId);
 export const setPhone = (chatId, phone) => stmts.setPhone.run(chatId, phone ?? null);
 export const chatByPhone = (digits) => stmts.chatByPhone.get(digits)?.chat_id || null;

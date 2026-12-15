@@ -129,6 +129,16 @@ export function maintainAutoMedia() {
   if (n) console.log(`[media] deleted ${n} voice notes / pictures older than ${days} days`);
 }
 
+/** Remove the files of statuses that were deleted from the database (rows from store.forgetStatusesExcept). */
+export function deleteStatusFiles(rows) {
+  for (const r of rows) {
+    const safe = r.id.replace(/[^A-Za-z0-9_.-]/g, "_");
+    for (const f of [r.media_path, r.media_thumb, path.join(MEDIA_DIR, `${safe}.ogg`), path.join(MEDIA_DIR, `${safe}.thumb.jpg`)]) {
+      try { if (f) fs.rmSync(f, { force: true }); } catch {}
+    }
+  }
+}
+
 /** A voice note or picture that just arrived: fetch it right away. */
 export function autoDownload(rec) {
   if (!autoTypes().includes(rec.mediaType)) return;

@@ -231,7 +231,7 @@ export function startServer(getClient) {
   // One contact's statuses. Opening them downloads their pictures and videos (only theirs, nothing else).
   app.get("/api/chats/:chatId/statuses", async (req, res) => {
     const { statusesOf, refreshStatuses } = await import("./whatsapp.js");
-    if (getClient?.() && state.status === "ready") await refreshStatuses();
+    if (getClient?.() && state.status === "ready") await refreshStatuses({ force: true }); // exactly what is on WhatsApp now
     const messages = statusesOf(req.params.chatId);
     // seen on the dashboard: statuses newer than this were not opened before (shown bold this time, regular after)
     const key = "status_seen:" + req.params.chatId, seenBefore = Number(store.getMeta(key) || 0);

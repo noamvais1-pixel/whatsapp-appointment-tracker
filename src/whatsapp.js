@@ -204,7 +204,7 @@ export function statusRecord(msg) {
     thumb: ["image", "video"].includes(msg.type) && typeof msg._data?.body === "string" && msg._data.body.length > 200 && !/\s/.test(msg._data.body) ? msg._data.body : null,
   };
 }
-/** Read every status currently on WhatsApp (they disappear there after 24 hours; here they are kept). Returns how many were new. */
+/** Read every status currently on WhatsApp. Only those are kept: any status no longer there (expired or deleted) is removed here too, with its files. Returns how many were new. */
 export async function fetchStatuses() {
   if (!current || state.status !== "ready") return 0;
   const raw = await withTimeout(current.pupPage.evaluate(() => {
@@ -216,12 +216,21 @@ export async function fetchStatuses() {
     return out;
   }), 30000);
   const { default: Message } = await import("whatsapp-web.js/src/structures/Message.js");
+  if (!Array.isArray(raw)) return 0; // could not read the list: leave what is stored
   let added = 0;
-  for (const d of raw || []) {
+  const live = [];
+  for (const d of raw) {
     const rec = statusRecord(new Message(current, d));
-    if (rec && storeRecord(rec, 1)) added++;
+    if (!rec) continue;
+    live.push(rec.id);
+    if (storeRecord(rec, 1)) added++;
   }
   if (added) console.log(`[status] ${added} new status updates`);
+  const gone = store.forgetStatusesExcept(live);
+  if (gone.length) {
+    console.log(`[status] ${gone.length} statuses no longer on WhatsApp - removed`);
+    import("./media.js").then((m) => m.deleteStatusFiles(gone)).catch(() => {});
+  }
   resolvePhones([...new Set(store.allStatuses().map((m) => m.sender).filter((id) => id?.endsWith("@lid")))]); // in the background
   return added;
 }
@@ -776,12 +785,15 @@ const digitsOf = (id) => (id.endsWith("@c.us") ? id.replace(/@.*$/, "") : store.
 export function statusesOf(chatId) {
   if (!chatId || chatId.endsWith("@g.us") || chatId === STATUS_ID) return [];
   const phone = digitsOf(chatId);
-  return store.allStatuses().filter((m) => m.sender === chatId || (phone && digitsOf(m.sender || "") === phone));
+  // a status lasts 24 hours on WhatsApp: never show an older one, even before the next read clears it out
+  const since = Date.now() / 1000 - 24 * 3600;
+  return store.allStatuses().filter((m) => m.ts > since && (m.sender === chatId || (phone && digitsOf(m.sender || "") === phone)));
 }
 let statusesReadAt = 0;
-/** fetchStatuses at most once a minute (a chat refreshes every few seconds). */
-export async function refreshStatuses() {
-  if (Date.now() - statusesReadAt < 60000) return;
+/** fetchStatuses at most once a minute (a chat refreshes every few seconds); force reads now (opening the statuses). */
+export async function refreshStatuses({ force = false } = {}) {
+  if (!force && Date.now() - statusesReadAt < 60000) return;
+  if (force && Date.now() - statusesReadAt < 5000) return;
   statusesReadAt = Date.now();
   try { await fetchStatuses(); } catch (e) { console.warn(`[status] could not read statuses: ${String(e.message).slice(0, 120)}`); }
 }
