@@ -180,6 +180,7 @@ const stmts = {
     `SELECT m.* FROM messages m JOIN (SELECT chat_id, MAX(ts) AS mts FROM messages GROUP BY chat_id) x
        ON m.chat_id = x.chat_id AND m.ts = x.mts`,
   ),
+  newestInChat: db.prepare(`SELECT body, from_me, ts, deleted_at FROM messages WHERE chat_id = ? ORDER BY ts DESC LIMIT 1`),
   noReplyItemForMsg: db.prepare(`SELECT id, status FROM items WHERE kind = 'noreply' AND source_msg_id = ?`),
   openNoReplyForChat: db.prepare(`SELECT id FROM items WHERE kind = 'noreply' AND chat_id = ? AND status = 'open'`),
   todayCount: db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE ts >= ?`),
@@ -297,6 +298,8 @@ export function wipeAll() {
 }
 export const lastMessagePerChat = () => stmts.lastMessagePerChat.all();
 export const chatSummaries = () => stmts.chatSummaries.all();
+/** The newest message saved for one chat (for the chat list's preview line), or undefined. */
+export const newestInChat = (chatId) => stmts.newestInChat.get(chatId);
 // Status updates are stored under one id; sender holds the poster's WhatsApp id.
 const statusRows = db.prepare(
   `SELECT m.*, md.status AS media_status, md.mimetype AS media_mime, md.filename AS media_filename, md.size AS media_size, md.error AS media_error, (md.thumb IS NOT NULL) AS media_thumb

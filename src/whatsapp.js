@@ -764,8 +764,7 @@ export async function listChats() {
           // which buried it at the bottom of the list; the join notice on the page carries the real time.
           timestamp: Math.max(c.timestamp || 0, extra.get(c.id._serialized)?.t || 0),
           unread: c.unreadCount || 0,
-          last_body: c.lastMessage ? (messageText(c.lastMessage) || "") : "",
-          last_from_me: !!c.lastMessage?.fromMe,
+          ...previewOf(c),
         }))
         .sort((a, b) => b.timestamp - a.timestamp);
       chatListCache = { at: Date.now(), list };
@@ -778,6 +777,21 @@ export async function listChats() {
     }
   }
   return store.chatSummaries().map((c) => ({ ...c, name: contactName(c.id, c.name), phone: phoneFor(c.id), isGroup: false, unread: 0, last_from_me: !!c.last_from_me }));
+}
+
+// The chat list's grey preview line. WhatsApp's own "last message" for a chat follows its lastReceivedKey,
+// which can stay stuck on an old item (a call from days ago) while newer messages come and go, so the
+// newest message saved here wins whenever it is at least as new as WhatsApp's.
+function previewOf(c) {
+  const wa = c.lastMessage;
+  const mine = store.newestInChat(c.id._serialized);
+  if (mine && (!wa || mine.ts >= (wa.timestamp || 0))) {
+    return {
+      last_body: mine.deleted_at ? tr("🚫 ההודעה נמחקה", "🚫 Message deleted") : mine.body || "",
+      last_from_me: !!mine.from_me,
+    };
+  }
+  return { last_body: wa ? messageText(wa) || "" : "", last_from_me: !!wa?.fromMe };
 }
 
 /** One contact's statuses. A status names its poster by phone (@c.us) or by WhatsApp's internal id (@lid), the chat may use the other. */
