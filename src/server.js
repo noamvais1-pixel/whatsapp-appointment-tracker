@@ -208,13 +208,14 @@ export function startServer(getClient) {
     if (client && state.status === "ready") wa.refreshStatuses(); // in the background; the count shows on the next refresh
     if (client && state.status === "ready" && !state.backfill) {
       try {
-        const { toRecord, storeRecord } = await import("./whatsapp.js");
+        const { toRecord, storeRecord, syncReactions } = await import("./whatsapp.js");
         const chat = await client.getChatById(chatId);
         const msgs = await chat.fetchMessages({ limit: 60 });
         for (const m of msgs) {
           const rec = toRecord(m, chat);
           if (rec) storeRecord(rec, 1); // history for display only; extraction already saw anything relevant
         }
+        await Promise.all(msgs.map((m) => syncReactions(m))); // 👍 ❤️ given while the tracker was off
       } catch (e) {
         console.warn(`[chat] could not refresh ${chatId}: ${String(e.message).slice(0, 120)}`);
       }
@@ -605,6 +606,7 @@ const PAGE = /* html */ `<!doctype html>
   /* each line takes its direction from its own text, so English ends with its punctuation and Hebrew stays RTL.
      Not on text boxes: there WebKit leaves the cursor at the left edge while English is typed (setDir handles them) */
   .b .tx{unicode-bidi:plaintext;text-align:start}
+  .b:has(.rx){margin-bottom:14px}.b .rx{position:absolute;bottom:-14px;inset-inline-start:10px;padding:1px 6px;border-radius:12px;font-size:13px;line-height:20px;background:var(--card,#fff);border:1px solid rgba(0,0,0,.12);box-shadow:0 1px 3px rgba(0,0,0,.15);white-space:nowrap}.b .rx small{font-size:11px;color:var(--muted);margin-inline-start:2px}
   .b.hl{outline:2px solid var(--accent)}
   .b{position:relative;padding-inline-end:28px}.b .mact{position:absolute;top:2px;inset-inline-end:4px;padding:0 7px;font-size:14px;line-height:18px;opacity:.45;background:rgba(255,255,255,.85)}.b:hover .mact,.b .mact:focus-visible{opacity:1}@media (hover:none){.b .mact{opacity:.85}}
   .b.sel{outline:2px solid var(--accent);background-image:linear-gradient(rgba(0,120,255,.12),rgba(0,120,255,.12))}.msgs.selmode .b{cursor:pointer}.msgs.selmode .b .mact{display:none}
@@ -652,7 +654,7 @@ const PAGE = /* html */ `<!doctype html>
     :root{--ink:#f1f2f6;--muted:#a7acb8;--line:rgba(255,255,255,.14);--glass:rgba(30,34,44,.55);--glass2:rgba(30,34,44,.4);--glass-strong:rgba(50,55,68,.7);--accent:#3ed48c;--accent2:#1b7a4a;--warn:#ff9a7a;--tent:#f2c94c;--shadow:0 12px 32px rgba(0,0,0,.35),0 1px 0 rgba(255,255,255,.08) inset}
     body{background:#171a22;background-image:radial-gradient(900px 600px at 85% -10%,rgba(60,120,220,.45),transparent 60%),radial-gradient(700px 500px at -10% 30%,rgba(40,170,130,.35),transparent 60%),radial-gradient(800px 600px at 60% 110%,rgba(140,90,220,.35),transparent 60%)}
     .pill{background:rgba(62,212,140,.16)}.views button.on,.accts button.on,nav button.on{background:#fff;color:#111;border-color:#fff}
-    .b{background:rgba(60,66,80,.8);border-color:rgba(255,255,255,.1)}.b.me{background:rgba(35,110,70,.7)}.b .q,.b .vc,.replybar{background:rgba(255,255,255,.08)}.mmenu,.fwd{background:rgba(40,44,56,.96);border-color:rgba(255,255,255,.12)}.b .mact{background:rgba(40,44,56,.85)}.mph .lbl,.mph .dl{color:#111}
+    .b{background:rgba(60,66,80,.8);border-color:rgba(255,255,255,.1)}.b.me{background:rgba(35,110,70,.7)}.b .q,.b .vc,.replybar{background:rgba(255,255,255,.08)}.mmenu,.fwd{background:rgba(40,44,56,.96);border-color:rgba(255,255,255,.12)}.b .mact{background:rgba(40,44,56,.85)}.b .rx{background:rgb(50,55,68);border-color:rgba(255,255,255,.15)}.mph .lbl,.mph .dl{color:#111}
     .strip.ok{background:rgba(40,170,110,.25)}.strip.warn{background:rgba(200,150,30,.25)}.strip.bad{background:rgba(200,80,50,.3)}
     .alert{background:rgba(200,80,50,.3);color:#ffd9cc}.alert.soft{background:rgba(200,150,30,.28);color:#ffe9b0}.qr img{background:#fff}
   }
@@ -1015,12 +1017,15 @@ async function loadChat(scroll){ if(!cur) return; const id=cur.chatId, st=!!cur.
   const box=document.getElementById('pmsgs'); const atBottom=box.scrollHeight-box.scrollTop-box.clientHeight<40;
   // never rebuild the list while a voice note or video is playing (it would restart it), and only rebuild when something changed
   if([...box.querySelectorAll('audio,video')].some(el=>!el.paused&&!el.ended)) return;
-  const sig=d.messages.map(m=>m.id+':'+(m.quoted_body||'')+':'+(m.media_status||'')+':'+(m.deleted_at||'')+':'+m.body).join('|');
+  const sig=d.messages.map(m=>m.id+':'+(m.quoted_body||'')+':'+(m.media_status||'')+':'+(m.deleted_at||'')+':'+(m.reactions||'')+':'+m.body).join('|');
   if(!scroll&&sig===box.dataset.sig) return;
   box.dataset.sig=sig;
   pmsgs={}; for(const m of d.messages) pmsgs[m.id]=m; { const c=chats.find(x=>x.id===cur.chatId); if(c&&c.unread){ c.unread=0; if(isChatView(view)) renderChats(); } }
-  box.innerHTML=d.messages.map(m=>'<div class="b '+(m.from_me?'me':'')+(st&&m.ts>cur.stSeen?' unseen':'')+(m.id===cur.msgId?' hl':'')+(m.deleted_at?' del':'')+(selIds.has(m.id)?' sel':'')+'" data-id="'+esc(m.id)+'"><button class="mact" onclick="msgMenu(event)" title="תגובה, העברה, עריכה או מחיקה" aria-label="פעולות להודעה">⋯</button>'+quoteHtml(m,d.messages)+mediaHtml(m)+contactHtml(m)+(bodyText(m)?'<div class="tx">'+esc(bodyText(m))+'</div>':'')+(m.deleted_at?'<span class="flag">🚫 '+(m.from_me?'מחקת את ההודעה הזאת':'נמחקה על ידי השולח')+(m.deleted_at==='unknown'?'':' · '+esc(new Date(m.deleted_at.replace(' ','T')+'Z').toLocaleString(L,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})))+' · הטקסט נשמר כאן</span>':'')+(m.edited_from?'<span class="flag ed" title="'+esc('לפני העריכה: '+m.edited_from)+'">✏️ נערכה (להצגת המקור: לרחף)</span>':'')+'<span class="t">'+(m.from_me?'':esc(m.sender||'')+' · ')+new Date(m.ts*1000).toLocaleString(L,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+ticks(m)+'</span></div>').join('')||'<div class="stat">עדיין אין הודעות שמורות לצ\\'אט הזה.</div>';
+  box.innerHTML=d.messages.map(m=>'<div class="b '+(m.from_me?'me':'')+(st&&m.ts>cur.stSeen?' unseen':'')+(m.id===cur.msgId?' hl':'')+(m.deleted_at?' del':'')+(selIds.has(m.id)?' sel':'')+'" data-id="'+esc(m.id)+'"><button class="mact" onclick="msgMenu(event)" title="תגובה, העברה, עריכה או מחיקה" aria-label="פעולות להודעה">⋯</button>'+quoteHtml(m,d.messages)+mediaHtml(m)+contactHtml(m)+(bodyText(m)?'<div class="tx">'+esc(bodyText(m))+'</div>':'')+(m.deleted_at?'<span class="flag">🚫 '+(m.from_me?'מחקת את ההודעה הזאת':'נמחקה על ידי השולח')+(m.deleted_at==='unknown'?'':' · '+esc(new Date(m.deleted_at.replace(' ','T')+'Z').toLocaleString(L,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})))+' · הטקסט נשמר כאן</span>':'')+(m.edited_from?'<span class="flag ed" title="'+esc('לפני העריכה: '+m.edited_from)+'">✏️ נערכה (להצגת המקור: לרחף)</span>':'')+'<span class="t">'+(m.from_me?'':esc(m.sender||'')+' · ')+new Date(m.ts*1000).toLocaleString(L,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+ticks(m)+'</span>'+reactHtml(m)+'</div>').join('')||'<div class="stat">עדיין אין הודעות שמורות לצ\\'אט הזה.</div>';
   if(scroll||atBottom) box.scrollTop=box.scrollHeight; }
+// reactions under a bubble, like WhatsApp: each emoji once, with a count when several people chose it
+function reactHtml(m){ if(!m.reactions) return ''; const n=new Map(); for(const e of Array.from(new Intl.Segmenter().segment(m.reactions),x=>x.segment)) n.set(e,(n.get(e)||0)+1);
+  return '<span class="rx" title="תגובות">'+[...n].map(([e,c])=>esc(e)+(c>1?'<small>'+c+'</small>':'')).join('')+'</span>'; }
 function fmtSize(n){ if(!n) return ''; return n>1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB'; }
 // a shared contact card: name, number, and a button that opens a chat with that number
 function contactHtml(m){ if(!(m.body||'').startsWith('[איש קשר]')) return ''; const isTel=p=>p.replace(/[^0-9]/g,'').length>=7; const rows=m.body.slice(9).trim().split(String.fromCharCode(10)).filter(Boolean);

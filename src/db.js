@@ -76,6 +76,15 @@ if (!db.prepare("PRAGMA table_info(messages)").all().some((c) => c.name === "med
   db.exec("ALTER TABLE messages ADD COLUMN media_type TEXT");
 }
 
+// Emoji reactions (👍 ❤️ …) on messages: one row per person per message; a removed reaction deletes its row.
+db.exec(`CREATE TABLE IF NOT EXISTS reactions (
+  msg_id TEXT NOT NULL,
+  sender TEXT NOT NULL,            -- WhatsApp id of whoever reacted
+  emoji TEXT NOT NULL,
+  ts INTEGER,
+  PRIMARY KEY (msg_id, sender)
+)`);
+
 // Phone numbers behind WhatsApp's internal chat ids (resolved lazily, cached here).
 db.exec(`CREATE TABLE IF NOT EXISTS contacts (
   chat_id TEXT PRIMARY KEY,
@@ -108,9 +117,13 @@ const stmts = {
   getMessage: db.prepare(`SELECT * FROM messages WHERE id = ?`),
   forgetMessage: db.prepare(`DELETE FROM messages WHERE id = ?`),
   recentMessages: db.prepare(
-    `SELECT m.*, md.status AS media_status, md.mimetype AS media_mime, md.filename AS media_filename, md.size AS media_size, md.error AS media_error, (md.thumb IS NOT NULL) AS media_thumb
+    `SELECT m.*, md.status AS media_status, md.mimetype AS media_mime, md.filename AS media_filename, md.size AS media_size, md.error AS media_error, (md.thumb IS NOT NULL) AS media_thumb,
+            (SELECT group_concat(r.emoji, '') FROM reactions r WHERE r.msg_id = m.id) AS reactions
        FROM messages m LEFT JOIN media md ON md.msg_id = m.id WHERE m.chat_id = ? ORDER BY m.ts DESC LIMIT ?`,
   ),
+  setReaction: db.prepare(`INSERT OR REPLACE INTO reactions (msg_id, sender, emoji, ts) VALUES (?, ?, ?, ?)`),
+  clearReaction: db.prepare(`DELETE FROM reactions WHERE msg_id = ? AND sender = ?`),
+  clearReactions: db.prepare(`DELETE FROM reactions WHERE msg_id = ?`),
   getMedia: db.prepare(`SELECT * FROM media WHERE msg_id = ?`),
   saveMedia: db.prepare(`INSERT OR REPLACE INTO media (msg_id, status, mimetype, filename, path, size, error) VALUES (?, ?, ?, ?, ?, ?, ?)`),
   deleteMedia: db.prepare(`DELETE FROM media WHERE msg_id = ?`),
@@ -214,6 +227,14 @@ export const setMediaThumb = (id, path) => stmts.setMediaThumb.run(path, id);
 export const autoMediaToFetch = (types, sinceTs) => stmts.autoMediaToFetch.all(JSON.stringify(types), sinceTs).map((r) => r.id);
 export const oldAutoMedia = (types, days) => stmts.oldAutoMedia.all(JSON.stringify(types), `-${days} days`);
 export const staleFailedMedia = (chatId, sinceTs) => stmts.staleFailedMedia.all(chatId, sinceTs).map((r) => r.msg_id);
+// One person's reaction to a message; an empty emoji means they took it back.
+export const setReaction = (msgId, sender, emoji, ts) =>
+  emoji ? stmts.setReaction.run(msgId, sender, emoji, ts ?? null) : stmts.clearReaction.run(msgId, sender);
+// All reactions of a message as WhatsApp shows them now: [{ sender, emoji, ts }]
+export const replaceReactions = (msgId, list) => {
+  stmts.clearReactions.run(msgId);
+  for (const r of list) if (r.emoji && r.sender) stmts.setReaction.run(msgId, r.sender, r.emoji, r.ts ?? null);
+};
 export const recentMessages = (chatId, limit = 60) => stmts.recentMessages.all(chatId, limit).reverse();
 export const unprocessedChats = () => stmts.unprocessedChats.all();
 export const unprocessedInChat = (chatId) => stmts.unprocessedInChat.all(chatId);
