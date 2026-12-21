@@ -163,6 +163,18 @@ export const mediaKind = (msg) => (MEDIA_TYPES.has(msg.type) && msg.hasMedia ? m
 // on msg.id, but not on protocolMessageKey (the key of a deleted message).
 const keyId = (k) => k?._serialized ?? k?.$1;
 
+/** Bring a fetched message's reactions in line with WhatsApp (catches reactions given while the tracker was off). */
+export async function syncReactions(msg) {
+  const id = msg?.id?._serialized;
+  if (!id) return;
+  if (!msg.hasReaction) { store.replaceReactions(id, []); return; }
+  let groups;
+  try { groups = (await msg.getReactions()) || []; } catch { return; } // could not read them now: keep what is stored
+  const list = [];
+  for (const g of groups) for (const s of g.senders || []) list.push({ sender: jidOf(s.senderId) || s.senderId, emoji: s.reaction || g.aggregateEmoji, ts: s.timestamp });
+  store.replaceReactions(id, list);
+}
+
 export function toRecord(msg, chat) {
   const body = messageText(msg);
   if (!body || !body.trim()) return null;
@@ -524,6 +536,14 @@ function createClient({ onReady } = {}) {
   // My message was delivered / read / played: update its ticks.
   client.on("message_ack", (msg, ack) => {
     try { if (msg?.fromMe && msg.id?._serialized) store.setAck(msg.id._serialized, ack); } catch {}
+  });
+
+  // Someone (or I) reacted to a message, changed the reaction, or took it back (empty reaction).
+  client.on("message_reaction", (r) => {
+    try {
+      const msgId = keyId(r?.msgId), sender = jidOf(r?.senderId) || r?.senderId;
+      if (msgId && sender) store.setReaction(msgId, sender, r.reaction || "", r.timestamp);
+    } catch {}
   });
 
   client.on("message_edit", (msg, newBody, prevBody) => {
