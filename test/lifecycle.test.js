@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { acquireLock, releaseLock, matchProfileProcesses, ReconnectPolicy, pidAlive } from "../src/lifecycle.js";
+import { acquireLock, releaseLock, matchProfileProcesses, profileChromePids, ReconnectPolicy, pidAlive } from "../src/lifecycle.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "tracker-lock-"));
 
@@ -53,6 +53,22 @@ test("only Chrome on exactly this folder's profile matches", () => {
   ].join("\n");
   assert.deepEqual(matchProfileProcesses(ps, p1), [101, 106]);
   assert.deepEqual(matchProfileProcesses(ps, p2), [102]);
+});
+
+test("a Chrome in a Hebrew-named folder is found even when the tracker has no LANG (started from the Desktop app)", async () => {
+  const profile = path.join(tmp(), "כל הדברים ", "session");
+  // a stand-in process whose command line looks like the hidden Chrome's
+  const fake = spawn("/bin/bash", ["-c", `exec -a "chrome --user-data-dir=${profile}" sleep 30`], { stdio: "ignore" });
+  const saved = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, LC_CTYPE: process.env.LC_CTYPE };
+  for (const k of Object.keys(saved)) delete process.env[k];
+  try {
+    let pids = [];
+    for (let i = 0; i < 20 && !pids.length; i++) { await new Promise((r) => setTimeout(r, 100)); pids = await profileChromePids(profile); }
+    assert.deepEqual(pids, [fake.pid]);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+    fake.kill("SIGKILL");
+  }
 });
 
 test("reconnect waits 5 s, doubling up to 5 min, and gives up after 10 in a row", () => {

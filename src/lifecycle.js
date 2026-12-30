@@ -75,8 +75,12 @@ export function matchProfileProcesses(psOutput, profileDir) {
   return pids;
 }
 
+// Started from the Desktop app the tracker has no LANG, and ps then prints every non-English letter of a path
+// as an escape code ("M-WM-^[..."). The project sits in a Hebrew-named folder, so its Chrome was never found,
+// never closed, and each reconnect opened a second Chrome on the same profile and hung (2026-12-30).
 const psList = () => new Promise((resolve) =>
-  execFile("ps", ["-axo", "pid=,command="], { maxBuffer: 32 * 1024 * 1024 }, (err, out) => resolve(err ? "" : out)));
+  execFile("ps", ["-axo", "pid=,command="], { maxBuffer: 32 * 1024 * 1024, env: { ...process.env, LC_ALL: "en_US.UTF-8" } },
+    (err, out) => resolve(err ? "" : out)));
 
 export async function profileChromePids(profileDir) {
   return matchProfileProcesses(await psList(), profileDir).filter((p) => p !== process.pid);
